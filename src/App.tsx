@@ -16,6 +16,7 @@ import {
   SystemStatus,
   ThemeSettings,
   AppTheme,
+  StudyMode,
 } from './types';
 import { APP_THEMES, DEFAULT_THEME_SETTINGS } from './lib/themes';
 import { AlertCircle, Check, Laptop, Smartphone } from 'lucide-react';
@@ -79,6 +80,12 @@ export default function App() {
   const [activeView, setActiveView] = useState<'studio'>('studio');
   const [useSearchGrounding, setUseSearchGrounding] = useState(false);
   const [lang, setLang] = useState<'el' | 'en'>('el');
+  const [studyMode, setStudyMode] = useState<StudyMode>(() => {
+    const saved = localStorage.getItem('nickbee-study-mode');
+    return ['general', 'exercise', 'whiteboard', 'vision', 'quiz', 'coding'].includes(saved || '')
+      ? saved as StudyMode
+      : 'general';
+  });
 
   // Selected Google Gemini model
   const [selectedModel, setSelectedModel] = useState<string>(() => {
@@ -214,7 +221,8 @@ export default function App() {
 
   const handleSendMessage = async (
     text: string,
-    attachments?: MultimodalAttachment[] | MultimodalAttachment
+    attachments?: MultimodalAttachment[] | MultimodalAttachment,
+    mode: StudyMode = studyMode
   ): Promise<string | undefined> => {
     const userMsgId = Math.random().toString();
     const requestTabId = activeTabId;
@@ -262,6 +270,7 @@ export default function App() {
         useSearchGrounding,
         model: selectedModel,
         apiKeyId: requestApiKeyId,
+        mode,
       });
 
       const aiMessage: ChatMessage = {
@@ -317,6 +326,7 @@ export default function App() {
         useSearchGrounding,
         model: selectedModel,
         apiKeyId: tab.apiKeyId,
+        mode: studyMode,
       });
       const replacement: ChatMessage = { id: Math.random().toString(), role: 'model', text: data.text || '', groundingSources: data.groundingSources, modelUsed: data.modelUsed, apiKeyFingerprint: data.apiKeyFingerprint, timestamp: new Date().toLocaleTimeString() };
       updateConversationTab(requestTabId, (current) => ({ ...current, messages: [...historyWithoutOldAnswer, replacement] }));
@@ -519,6 +529,11 @@ export default function App() {
                   isOnline={status?.online ?? true}
                   useSearchGrounding={useSearchGrounding}
                   setUseSearchGrounding={setUseSearchGrounding}
+                  studyMode={studyMode}
+                  onStudyModeChange={(mode) => {
+                    setStudyMode(mode);
+                    localStorage.setItem('nickbee-study-mode', mode);
+                  }}
                   lang={lang}
                   currentTheme={currentTheme}
                   chatScale={chatScale}

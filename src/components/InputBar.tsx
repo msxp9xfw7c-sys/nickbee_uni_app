@@ -13,17 +13,24 @@ import {
   Award,
   AlertTriangle,
   BookOpen,
+  Camera,
+  Download,
+  FileText as NotesIcon,
+  Mic,
+  Save,
 } from 'lucide-react';
-import { MultimodalAttachment, AppTheme } from '../types';
+import { MultimodalAttachment, AppTheme, StudyMode } from '../types';
 
 interface InputBarProps {
-  onSendMessage: (text: string, attachments?: MultimodalAttachment[]) => void;
+  onSendMessage: (text: string, attachments?: MultimodalAttachment[], mode?: StudyMode) => void;
   onSaveAndEncrypt: () => void;
   onOpenUniversityHub?: () => void;
   isGenerating: boolean;
   isOnline: boolean;
   useSearchGrounding: boolean;
   setUseSearchGrounding: (v: boolean) => void;
+  studyMode: StudyMode;
+  onStudyModeChange: (mode: StudyMode) => void;
   lang: 'el' | 'en';
   currentTheme: AppTheme;
   chatScale: number;
@@ -33,6 +40,29 @@ interface InputBarProps {
   onCancelEdit?: () => void;
 }
 
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+const STUDY_MODE_LABELS: Record<StudyMode, { el: string; en: string }> = {
+  general: { el: 'Γενικά', en: 'General' },
+  exercise: { el: 'Επίλυση ασκήσεων', en: 'Solve exercises' },
+  whiteboard: { el: 'Πίνακας βημάτων', en: 'Whiteboard' },
+  vision: { el: 'Ανάλυση εικόνας', en: 'Vision' },
+  quiz: { el: 'Κουίζ', en: 'Quiz' },
+  coding: { el: 'Προγραμματισμός', en: 'Coding' },
+};
+
 export const InputBar: React.FC<InputBarProps> = ({
   onSendMessage,
   onSaveAndEncrypt,
@@ -41,6 +71,8 @@ export const InputBar: React.FC<InputBarProps> = ({
   isOnline,
   useSearchGrounding,
   setUseSearchGrounding,
+  studyMode,
+  onStudyModeChange,
   lang,
   currentTheme,
   chatScale,
@@ -52,7 +84,13 @@ export const InputBar: React.FC<InputBarProps> = ({
   const [inputText, setInputText] = useState('');
   const [attachments, setAttachments] = useState<MultimodalAttachment[]>([]);
   const [isCompactViewport, setIsCompactViewport] = useState(() => window.matchMedia('(max-width: 639px)').matches);
+  const [isListening, setIsListening] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notes, setNotes] = useState(() => localStorage.getItem('nickbee-local-notes') || '');
+  const [notesSaved, setNotesSaved] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   React.useEffect(() => {
     const mediaQuery = window.matchMedia('(max-width: 639px)');
@@ -64,6 +102,15 @@ export const InputBar: React.FC<InputBarProps> = ({
   React.useEffect(() => {
     if (editText !== undefined && editText !== null) setInputText(editText);
   }, [editText]);
+
+  React.useEffect(() => () => {
+    const recognition = recognitionRef.current;
+    if (recognition) {
+      recognition.onend = null;
+      recognition.onerror = null;
+      recognition.stop();
+    }
+  }, []);
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -99,6 +146,60 @@ export const InputBar: React.FC<InputBarProps> = ({
     setAttachments([]);
   };
 
+  const toggleVoiceInput = () => {
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+      setIsListening(false);
+      return;
+    }
+    const speechWindow = window as Window & {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const Recognition = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
+    if (!Recognition) {
+      window.alert(lang === 'el' ? 'Η φωνητική εισαγωγή δεν υποστηρίζεται σε αυτό το πρόγραμμα περιήγησης.' : 'Voice input is not supported in this browser.');
+      return;
+    }
+    const recognition = new Recognition();
+    recognition.lang = lang === 'el' ? 'el-GR' : 'en-US';
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript;
+      if (transcript) setInputText((current) => `${current}${current.trim() ? ' ' : ''}${transcript}`);
+    };
+    recognition.onerror = () => setIsListening(false);
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      setIsListening(false);
+    };
+    recognitionRef.current = recognition;
+    setIsListening(true);
+    try {
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      setIsListening(false);
+      window.alert(lang === 'el' ? 'Δεν ήταν δυνατή η έναρξη της φωνητικής εισαγωγής.' : 'Voice input could not be started.');
+    }
+  };
+
+  const saveNotes = () => {
+    localStorage.setItem('nickbee-local-notes', notes);
+    setNotesSaved(true);
+    window.setTimeout(() => setNotesSaved(false), 1800);
+  };
+
+  const exportNotes = () => {
+    const url = URL.createObjectURL(new Blob([notes], { type: 'text/plain;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'nickbee-study-notes.txt';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const handleSubmit = (e?: React.FormEvent, overrideText?: string) => {
     if (e) e.preventDefault();
     const textToSend = overrideText !== undefined ? overrideText : inputText;
@@ -121,7 +222,7 @@ export const InputBar: React.FC<InputBarProps> = ({
     if (editText !== undefined && editText !== null && onSubmitEdit) {
       onSubmitEdit(trimmed);
     } else {
-      onSendMessage(trimmed, attachments.length > 0 ? attachments : undefined);
+      onSendMessage(trimmed, attachments.length > 0 ? attachments : undefined, studyMode);
     }
     setInputText('');
     setAttachments([]);
@@ -140,6 +241,35 @@ export const InputBar: React.FC<InputBarProps> = ({
       style={{ paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))' }}
     >
       <div className="w-full max-w-3xl mx-auto space-y-2 sm:space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="study-mode" className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+            {lang === 'el' ? 'Λειτουργία' : 'Mode'}
+          </label>
+          <select
+            id="study-mode"
+            value={studyMode}
+            onChange={(event) => onStudyModeChange(event.target.value as StudyMode)}
+            className="min-w-0 max-w-full rounded-lg border border-amber-500/30 bg-slate-950 px-2.5 py-1.5 text-xs text-amber-100 outline-none focus:border-amber-300"
+            aria-label={lang === 'el' ? 'Επιλογή λειτουργίας μελέτης' : 'Select study mode'}
+          >
+            {(Object.keys(STUDY_MODE_LABELS) as StudyMode[]).map((mode) => (
+              <option key={mode} value={mode}>{lang === 'el' ? STUDY_MODE_LABELS[mode].el : STUDY_MODE_LABELS[mode].en}</option>
+            ))}
+          </select>
+          <button type="button" onClick={() => setNotesOpen((open) => !open)} className="ml-auto inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1.5 text-[11px] text-slate-300 hover:border-amber-400/50 hover:text-amber-100" aria-expanded={notesOpen}>
+            <NotesIcon className="h-3.5 w-3.5" />{lang === 'el' ? 'Σημειώσεις' : 'Notes'}
+          </button>
+        </div>
+        {notesOpen && (
+          <section aria-label={lang === 'el' ? 'Τοπικές σημειώσεις' : 'Local notes'} className="space-y-2 rounded-xl border border-amber-500/20 bg-black/20 p-2.5">
+            <label htmlFor="local-study-notes" className="sr-only">{lang === 'el' ? 'Τοπικές σημειώσεις μελέτης' : 'Local study notes'}</label>
+            <textarea id="local-study-notes" value={notes} onChange={(event) => setNotes(event.target.value)} rows={3} placeholder={lang === 'el' ? 'Οι σημειώσεις αποθηκεύονται μόνο σε αυτή τη συσκευή…' : 'Notes are stored only on this device…'} className="w-full resize-y rounded-lg border border-white/10 bg-slate-950/70 px-3 py-2 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-amber-400/50" />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={saveNotes} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-200 hover:border-emerald-400/50"><Save className="h-3.5 w-3.5" />{notesSaved ? (lang === 'el' ? 'Αποθηκεύτηκαν' : 'Saved') : (lang === 'el' ? 'Αποθήκευση' : 'Save')}</button>
+              <button type="button" onClick={exportNotes} disabled={!notes} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-200 hover:border-amber-400/50 disabled:opacity-40"><Download className="h-3.5 w-3.5" />{lang === 'el' ? 'Εξαγωγή .txt' : 'Export .txt'}</button>
+            </div>
+          </section>
+        )}
         {/* Multi-Attachment preview banner */}
         {attachments.length > 0 && (
           <div className={`p-2.5 rounded-xl ${currentTheme.classes.badgeBg} border ${currentTheme.classes.borderPrimary} animate-fade-in text-xs space-y-2`}>
@@ -284,6 +414,7 @@ export const InputBar: React.FC<InputBarProps> = ({
                 onChange={handleFileSelect}
                 className="hidden"
               />
+              <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" onChange={handleFileSelect} className="hidden" aria-label={lang === 'el' ? 'Λήψη φωτογραφίας' : 'Capture photo'} />
 
               {/* Upload photos/syllabus button */}
               <button
@@ -294,6 +425,13 @@ export const InputBar: React.FC<InputBarProps> = ({
               >
                 <Paperclip className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline text-[11px] font-bold font-mono">upload</span>
+              </button>
+              <button type="button" onClick={() => cameraInputRef.current?.click()} className="shrink-0 rounded-lg p-2 text-slate-300 transition-colors hover:text-amber-200 sm:p-1.5" title={lang === 'el' ? 'Λήψη φωτογραφίας με την κάμερα' : 'Capture a photo with the camera'} aria-label={lang === 'el' ? 'Κάμερα' : 'Camera'}>
+                <Camera className="h-3.5 w-3.5" />
+              </button>
+              <button type="button" onClick={toggleVoiceInput} disabled={isGenerating || !isOnline} aria-pressed={isListening} className={`shrink-0 rounded-lg p-2 transition-colors sm:p-1.5 ${isListening ? 'bg-rose-500/20 text-rose-300' : 'text-slate-300 hover:text-amber-200'}`} title={isListening ? (lang === 'el' ? 'Διακοπή φωνητικής εισαγωγής' : 'Stop voice input') : (lang === 'el' ? 'Φωνητική εισαγωγή' : 'Voice input')} aria-label={lang === 'el' ? 'Φωνητική εισαγωγή' : 'Voice input'}>
+                <Mic className="h-3.5 w-3.5" />
+                <span className="sr-only">{isListening ? (lang === 'el' ? 'Ακούω' : 'Listening') : ''}</span>
               </button>
 
               {/* University Hub button */}

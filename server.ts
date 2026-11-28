@@ -6,7 +6,7 @@ import dns from 'dns';
 import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH, ensureKeyAndVault } from './server/fernet';
-import { addGeminiKey, executeChatTurn, getGeminiConfig, getGeminiKeyInfo, removeGeminiKey, renameGeminiKey, revealGeminiKey, selectGeminiApi, updateGeminiKeyModel } from './server/gemini';
+import { addGeminiKey, executeChatTurn, getGeminiConfig, getGeminiKeyInfo, removeGeminiKey, renameGeminiKey, revealGeminiKey, selectGeminiApi, updateGeminiKeyModel, type StudyMode } from './server/gemini';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -277,7 +277,7 @@ app.post('/api/key/generate', (req, res) => {
 // 2. Chat & Multimodal Execution API
 // ---------------------------------------------------------
 app.post('/api/chat/jobs', (req, res) => {
-  const { messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId } = req.body;
+  const { messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId, mode } = req.body;
 
   if (!messages || !Array.isArray(messages) || messages.length === 0) {
     return res.status(400).json({ error: 'Messages array is required' });
@@ -303,6 +303,7 @@ app.post('/api/chat/jobs', (req, res) => {
         systemInstruction,
         apiIndex,
         apiKeyId,
+        mode: mode as StudyMode,
       });
       if (result.keySwitched) resetProviderUsage();
       job.result = result;
@@ -330,7 +331,7 @@ app.get('/api/chat/jobs/:jobId', (req, res) => {
 
 app.post('/api/chat', async (req, res) => {
   try {
-    const { messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId } = req.body;
+    const { messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId, mode } = req.body;
 
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: 'Messages array is required' });
@@ -344,6 +345,7 @@ app.post('/api/chat', async (req, res) => {
       systemInstruction,
       apiIndex,
       apiKeyId,
+      mode: mode as StudyMode,
     });
     if (result.keySwitched) resetProviderUsage();
 

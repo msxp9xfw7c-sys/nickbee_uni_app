@@ -23,6 +23,16 @@ interface GeminiContent {
   parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
 }
 
+export type StudyMode = 'general' | 'exercise' | 'whiteboard' | 'vision' | 'quiz' | 'coding';
+const STUDY_MODES: StudyMode[] = ['general', 'exercise', 'whiteboard', 'vision', 'quiz', 'coding'];
+const MODE_KEY_NUMBERS: Record<StudyMode, number> = {
+  general: 1,
+  exercise: 2,
+  whiteboard: 3,
+  vision: 4,
+  quiz: 5,
+  coding: 6,
+};
 const VALID_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'] as const;
 const configuredGeminiModel = process.env.GEMINI_MODEL;
 const DEFAULT_GEMINI_MODEL: string = configuredGeminiModel || 'gemini-3.6-flash';
@@ -43,7 +53,7 @@ const poolRequestTimes = new Map<string, number[]>();
 const poolDailyUsage = new Map<string, { day: string; count: number }>();
 const rpmLimit = Number(process.env.GOOGLE_RPM_LIMIT || 15);
 const rpdLimit = Number(process.env.GOOGLE_RPD_LIMIT || 1500);
-interface GeminiKeyRecord { key: string; label: string; provider: string; baseUrl: string; model: string; accountId?: string; createdAt: string; lastUsedAt: string | null; }
+interface GeminiKeyRecord { key: string; label: string; provider: string; baseUrl: string; model: string; accountId?: string; createdAt: string; lastUsedAt: string | null; environmentOnly?: boolean; studyMode?: StudyMode; fallback?: boolean; }
 
 function stringOrFallback(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.length > 0 ? value : fallback;
@@ -105,6 +115,39 @@ function configuredKeys(): string[] {
     .filter(Boolean);
 }
 
+function environmentKeyRecords(): GeminiKeyRecord[] {
+  const records: GeminiKeyRecord[] = [];
+  STUDY_MODES.forEach((studyMode) => {
+    const key = process.env[`GEMINI_KEY_${MODE_KEY_NUMBERS[studyMode]}`]?.trim();
+    if (key) records.push({
+      key,
+      label: `Study mode ${MODE_KEY_NUMBERS[studyMode]}`,
+      provider: 'Google Gemini',
+      baseUrl: GEMINI_API_URL,
+      model: DEFAULT_GEMINI_MODEL,
+      createdAt: '',
+      lastUsedAt: null,
+      environmentOnly: true,
+      studyMode,
+    });
+  });
+  [7, 8].forEach((number) => {
+    const key = process.env[`GEMINI_KEY_${number}`]?.trim();
+    if (key) records.push({
+      key,
+      label: `Fallback ${number - 6}`,
+      provider: 'Google Gemini',
+      baseUrl: GEMINI_API_URL,
+      model: DEFAULT_GEMINI_MODEL,
+      createdAt: '',
+      lastUsedAt: null,
+      environmentOnly: true,
+      fallback: true,
+    });
+  });
+  return records;
+}
+
 function getGeminiKeyRecords(): GeminiKeyRecord[] {
   const keys: GeminiKeyRecord[] = [];
   let hasStoredPool = false;
@@ -120,15 +163,30 @@ function getGeminiKeyRecords(): GeminiKeyRecord[] {
       // Ignore a missing or unreadable optional key pool.
     }
   }
-  if (keys.length === 0 && !hasStoredPool) {
-    return configuredKeys().map((key, index) => ({ key, label: `Google API ${index + 1}`, provider: 'Google Gemini', baseUrl: GEMINI_API_URL, model: DEFAULT_GEMINI_MODEL, createdAt: '', lastUsedAt: null }));
-  }
-  return [...new Map(keys.map((record) => [record.key, record])).values()];
+  const configuredRecords: GeminiKeyRecord[] = configuredKeys().map((key, index) => ({
+    key,
+    label: `Google API ${index + 1}`,
+    provider: 'Google Gemini',
+    baseUrl: GEMINI_API_URL,
+    model: DEFAULT_GEMINI_MODEL,
+    createdAt: '',
+    lastUsedAt: null,
+    ...(hasStoredPool ? { environmentOnly: true } : {}),
+  }));
+  const baseRecords: GeminiKeyRecord[] = hasStoredPool ? [...keys, ...configuredRecords] : configuredRecords;
+  const records = new Map(baseRecords.map((record) => [record.key, record]));
+  environmentKeyRecords().forEach((environmentRecord) => {
+    const existing = records.get(environmentRecord.key);
+    records.set(environmentRecord.key, existing
+      ? { ...existing, studyMode: environmentRecord.studyMode || existing.studyMode, fallback: environmentRecord.fallback || existing.fallback }
+      : environmentRecord);
+  });
+  return [...records.values()];
 }
 
 function saveGeminiKeys(keys: GeminiKeyRecord[]) {
   const cipher = new FernetCipher(fs.readFileSync(KEY_FILE_PATH, 'utf8'));
-  fs.writeFileSync(GEMINI_KEYS_FILE, cipher.encrypt(JSON.stringify(keys)), 'utf8');
+  fs.writeFileSync(GEMINI_KEYS_FILE, cipher.encrypt(JSON.stringify(keys.filter((record) => !record.environmentOnly).map(({ environmentOnly, studyMode, fallback, ...record }) => record))), 'utf8');
 }
 
 function keyFingerprint(key: string): string {
@@ -264,7 +322,16 @@ const academicSystemInstruction = `Είσαι ο Ai, ακαδημαϊκός βο
 Όταν επισυνάπτεται εικόνα, κάνε OCR/vision ανάλυση της σημείωσης ή άσκησης και επέστρεψε μεταγραφή και λύση σε καθαρό κείμενο. Μην ισχυρίζεσαι ότι συγχρονίζεις webcam ή Android αν δεν υπάρχει συνημμένη εικόνα. Για γεωμετρία, φυσική ή χημεία μπορείς να περιγράψεις στατικό διάγραμμα με ASCII ή καθαρό κείμενο, όχι inline script.
 Όταν χρησιμοποιείς επιστημονικά δεδομένα, ξεχώριζε τις τεκμηριωμένες πληροφορίες από τις παραδοχές. Αν είναι ενεργή η αναζήτηση ιστού, προτίμησε αξιόπιστες πρωτογενείς πηγές και μην επινοείς παραπομπές· αν δεν είναι ενεργή, μην ισχυρίζεσαι ότι έλεγξες εξωτερική πηγή. Μην ισχυρίζεσαι ότι διαθέτεις ζωντανή πρόσβαση σε περιοδικό πίνακα ή βάση δεδομένων αν δεν έγινε αναζήτηση. Όταν δεν ζητείται κουίζ, απάντησε κανονικά με καθαρό Markdown. Όταν ζητείται σκέψη ή Interactive Lab, πρόσθεσε μόνο ένα σύντομο progress summary 1-3 προτάσεων μέσα σε <thinking>...</thinking>. Μην αποκαλύπτεις κρυφό chain-of-thought ή εσωτερικούς συλλογισμούς.`;
 
-export async function executeChatTurn({ messages, systemInstruction, model = DEFAULT_GEMINI_MODEL, useSearchGrounding = false, apiIndex, apiKeyId, modelOverride }: {
+const MODE_INSTRUCTIONS: Record<StudyMode, string> = {
+  general: '',
+  exercise: '\nΛΕΙΤΟΥΡΓΙΑ ΕΠΙΛΥΣΗΣ ΑΣΚΗΣΕΩΝ: Δείξε γνωστά δεδομένα, ζητούμενο, μέθοδο, αριθμητικά/αλγεβρικά βήματα και τελικό έλεγχο. Εξήγησε το γιατί σε κάθε κρίσιμο βήμα· διατήρησε σωστό LaTeX.',
+  whiteboard: '\nΛΕΙΤΟΥΡΓΙΑ ΠΙΝΑΚΑ: Δημιούργησε καθοδηγούμενη λύση σε βήματα. Επέστρεψε σύντομη εισαγωγή και ένα ```whiteboard JSON block με { "title": string, "steps": [{ "title": string, "explanation": string, "diagram"?: { "width": number, "height": number, "shapes": [...] } }] }. Το explanation είναι Markdown και μπορεί να έχει LaTeX. Τα σχήματα είναι μόνο δεδομένα: line {type,x1,y1,x2,y2,color?}, rect {type,x,y,width,height,color?}, circle {type,cx,cy,r,color?}, text {type,x,y,text,color?}. Χρησιμοποίησε συντεταγμένες 0-400, διαστάσεις έως 400, κείμενο έως 100 χαρακτήρες και μόνο 1-20 σχήματα ανά διάγραμμα. Μην επιστρέφεις SVG, HTML, JavaScript ή attributes/URLs· αν δεν χρειάζεται σχήμα, παράλειψε diagram.',
+  vision: '\nΛΕΙΤΟΥΡΓΙΑ ΟΠΤΙΚΗΣ ΑΝΑΛΥΣΗΣ: Δώσε προτεραιότητα στα συνημμένα οπτικά στοιχεία. Μετέγραψε με σαφήνεια ό,τι διακρίνεται, σημείωσε αβεβαιότητες αντί να μαντεύεις και εξήγησε το σχετικό μαθησιακό περιεχόμενο.',
+  quiz: '\nΛΕΙΤΟΥΡΓΙΑ ΚΟΥΙΖ: Παρήγαγε εκπαιδευτικό κουίζ με σαφείς ερωτήσεις, ακριβώς τέσσερις επιλογές, μία σωστή απάντηση και σύντομη αιτιολόγηση. Ακολούθησε το υφιστάμενο quiz JSON format.',
+  coding: '\nΛΕΙΤΟΥΡΓΙΑ ΠΡΟΓΡΑΜΜΑΤΙΣΜΟΥ: Δώσε ελάχιστη εκτελέσιμη λύση, εξήγησε την προσέγγιση, τις βασικές αποφάσεις και τυχόν οριακές περιπτώσεις. Χρησιμοποίησε fenced code blocks με σωστή γλώσσα και μην ισχυρίζεσαι ότι εκτέλεσες κώδικα.',
+};
+
+export async function executeChatTurn({ messages, systemInstruction, model = DEFAULT_GEMINI_MODEL, useSearchGrounding = false, apiIndex, apiKeyId, modelOverride, mode = 'general' }: {
   messages: ChatMessage[];
   systemInstruction?: string;
   model?: string;
@@ -272,8 +339,10 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
   apiIndex?: number;
   apiKeyId?: string | null;
   modelOverride?: string;
+  mode?: StudyMode;
 }) {
-  const topicInstruction = '';
+  const safeMode: StudyMode = STUDY_MODES.includes(mode) ? mode : 'general';
+  const topicInstruction = MODE_INSTRUCTIONS[safeMode];
   const selectedModel = model || DEFAULT_GEMINI_MODEL;
   const records = getGeminiKeyRecords();
   const keys = records.map((record) => record.key);
@@ -286,11 +355,19 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
     : -1;
   const preferredApiIndex = boundApiIndex >= 0
     ? boundApiIndex
-    : requestedApiIndex >= 0 ? requestedApiIndex : records.length ? nextApiIndex % records.length : 0;
+    : requestedApiIndex >= 0 ? requestedApiIndex : (records.findIndex((record) => record.studyMode === safeMode) >= 0
+      ? records.findIndex((record) => record.studyMode === safeMode)
+      : records.length ? nextApiIndex % records.length : 0);
   if (boundApiIndex < 0 && requestedApiIndex < 0 && records.length > 0) {
     nextApiIndex = (preferredApiIndex + 1) % records.length;
   }
-  const requestOrder = records.map((_, index) => index).sort((a, b) => Number(b === preferredApiIndex) - Number(a === preferredApiIndex));
+  const fallbackIndices = records.flatMap((record, index) => record.fallback ? [index] : []);
+  const rotatedIndices = records.map((_, index) => index).sort((a, b) => {
+    const distanceA = (a - preferredApiIndex + records.length) % records.length;
+    const distanceB = (b - preferredApiIndex + records.length) % records.length;
+    return distanceA - distanceB;
+  });
+  const requestOrder = [...new Set([preferredApiIndex, ...fallbackIndices, ...rotatedIndices])];
   if (keys.length === 0) throw new Error('Δεν έχει ρυθμιστεί Google Gemini API key.');
 
   const requestBody: Record<string, unknown> = {
@@ -337,6 +414,8 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       });
     } catch {
       lastError = 'Δεν ήταν δυνατή η σύνδεση με το Google Gemini API.';
+      rateLimitedUntil.set(poolId, Date.now() + 10_000);
+      rateLimitReason.set(poolId, 'Network Error');
       continue;
     }
     let data: {
@@ -376,7 +455,7 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       if (isModelAvailabilityError && !modelOverride && record.provider === 'Google Gemini' && record.model !== DEFAULT_GEMINI_MODEL) {
         records[keyIndex].model = DEFAULT_GEMINI_MODEL;
         saveGeminiKeys(records);
-        return executeChatTurn({ messages, systemInstruction, model: selectedModel, useSearchGrounding, apiIndex: keyIndex, apiKeyId, modelOverride: DEFAULT_GEMINI_MODEL });
+        return executeChatTurn({ messages, systemInstruction, model: selectedModel, useSearchGrounding, apiIndex: keyIndex, apiKeyId, modelOverride: DEFAULT_GEMINI_MODEL, mode: safeMode });
       }
       throw new Error(lastError);
     }

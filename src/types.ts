@@ -6,6 +6,8 @@ export interface MultimodalAttachment {
   previewUrl?: string;
 }
 
+export type StudyMode = 'general' | 'exercise' | 'whiteboard' | 'vision' | 'quiz' | 'coding';
+
 export interface QuizQuestion {
   id: number;
   question: string;

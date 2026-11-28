@@ -16,8 +16,9 @@ import {
   Award,
   Sparkles,
   BookOpen,
+  Volume2,
 } from 'lucide-react';
-import { ChatMessage, AppTheme, ThemeSettings, QuizData, MultimodalAttachment, ConceptMap as ConceptMapData, FillInBlanksQuiz, FlashcardDeck as FlashcardDeckData, SocraticSession, ExamSession } from '../types';
+import { ChatMessage, AppTheme, ThemeSettings, QuizData, MultimodalAttachment, ConceptMap as ConceptMapData, FillInBlanksQuiz, FlashcardDeck as FlashcardDeckData, SocraticSession, ExamSession, StudyMode } from '../types';
 import { InteractiveQuiz } from './InteractiveQuiz';
 import { FlashcardDeck } from './FlashcardDeck';
 import { SocraticTeacher } from './SocraticTeacher';
@@ -34,6 +35,7 @@ import { parseSocraticFromText } from '../utils/socraticParser';
 import { parseFillInBlanksFromText } from '../utils/fillInBlanksParser';
 import { parseExamFromText } from '../utils/examParser';
 import { parseConceptMapFromText } from '../utils/conceptMapParser';
+import { parseWhiteboardBlock, WhiteboardSteps } from './WhiteboardSteps';
 
 interface ChatAreaProps {
   messages: ChatMessage[];
@@ -45,7 +47,7 @@ interface ChatAreaProps {
   onChemistryWorkspaceOpenChange: (open: boolean) => void;
   chemistryWorkspaceRequest: number;
   layoutMode: 'mobile' | 'desktop';
-  onSendMessage?: (text: string, attachments?: MultimodalAttachment[]) => void;
+  onSendMessage?: (text: string, attachments?: MultimodalAttachment[], mode?: StudyMode) => void;
   currentTheme: AppTheme;
   themeSettings: ThemeSettings;
   selectedModel: string;
@@ -111,6 +113,7 @@ function isInteractiveLabRequest(text: string): boolean {
 }
 
 function extractStudyData(text: string) {
+  const whiteboard = parseWhiteboardBlock(text);
   const flashcards = parseFlashcardsFromText(text);
   const socratic = parseSocraticFromText(text);
   const fillBlanks = parseFillInBlanksFromText(text);
@@ -130,9 +133,11 @@ function extractStudyData(text: string) {
     ? fillBlanks.cleanedText
     : exam.exam
     ? exam.cleanedText
+    : whiteboard.board
+    ? whiteboard.cleanedText
     : undefined;
   return {
-    cleanedText: parsedText || (mapBlock || labBlock || mermaidBlock ? text.replace(mapBlock?.[0] || labBlock?.block || mermaidBlock?.[0] || '', '').trim() : text),
+    cleanedText: parsedText || (mapBlock || labBlock || mermaidBlock ? text.replace(mapBlock?.[0] || labBlock?.block || mermaidBlock?.[0] || '', '').trim() : whiteboard.cleanedText),
     deck: flashcards.deck,
     session: socratic.session,
     fillQuiz: fillBlanks.quiz,
@@ -141,6 +146,7 @@ function extractStudyData(text: string) {
     lab,
     labJson: labBlock?.raw || null,
     mermaidCode: mermaidBlock?.[1]?.trim() || null,
+    whiteboard: whiteboard.board,
   };
 }
 
@@ -217,6 +223,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const messageIndex = messages.findIndex((message) => message.id === msg.id);
     const previousUser = messages.slice(0, messageIndex).reverse().find((message) => message.role === 'user');
     const study = parsed.studyData;
+    if (study.whiteboard) {
+      return [{
+        id: msg.id,
+        label: lang === 'el' ? 'Πίνακας' : 'Whiteboard',
+        title: study.whiteboard.title,
+        content: <WhiteboardSteps key={msg.id} board={study.whiteboard} currentTheme={currentTheme} lang={lang} onAskSimpler={(prompt, mode) => onSendMessage?.(prompt, undefined, mode)} />,
+      }];
+    }
+
     if (previousUser && isInteractiveLabRequest(previousUser.text)) {
       if (study.labJson) {
         return [{
@@ -578,14 +593,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           const isUser = msg.role === 'user';
           const parsed = parsedMessages.get(msg.id);
           const quizData = !isUser && parsed ? parsed.quizData : { cleanedText: msg.text, quiz: null };
-          const studyData = !isUser && parsed ? parsed.studyData : { cleanedText: msg.text, deck: null, session: null, fillQuiz: null, exam: null, conceptMap: null, lab: null, labJson: null, mermaidCode: null };
+          const studyData = !isUser && parsed ? parsed.studyData : { cleanedText: msg.text, deck: null, session: null, fillQuiz: null, exam: null, conceptMap: null, lab: null, labJson: null, mermaidCode: null, whiteboard: null };
           const previousUser = !isUser
             ? messages.slice(0, messages.findIndex((message) => message.id === msg.id)).reverse().find((message) => message.role === 'user')
             : undefined;
           const requestedLab = Boolean(previousUser && isInteractiveLabRequest(previousUser.text));
           const requestedLabWithoutData = requestedLab && !studyData.labJson;
           const requestedLabText = msg.text
-            .replace(/```(?:lab|json|flashcards|flashcard|quiz|socratic|fillblanks|exam|conceptmap|concept-map|map)\s*[\s\S]*?```/gi, '')
+            .replace(/```(?:lab|json|flashcards|flashcard|quiz|socratic|fillblanks|exam|conceptmap|concept-map|map|whiteboard)\s*[\s\S]*?```/gi, '')
             .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
             .trim();
           const cleanedText = requestedLab
@@ -596,10 +611,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               : requestedLabText
             : quizData.quiz ? '' : studyData.cleanedText.replaceAll(CHEMISTRY_REACTION_REQUEST_MARKER, '').trim();
           const quiz = requestedLab ? null : quizData.quiz;
-          const { session, fillQuiz, exam, conceptMap, lab, labJson, mermaidCode } = studyData;
+          const { session, fillQuiz, exam, conceptMap, lab, labJson, mermaidCode, whiteboard } = studyData;
           const deck = requestedLab ? null : studyData.deck;
           const thinkingMatch = !isUser ? cleanedText.match(/<thinking>([\s\S]*?)<\/thinking>/i) : null;
           const visibleText = thinkingMatch ? cleanedText.replace(thinkingMatch[0], '').trim() : cleanedText;
+          const speechText = whiteboard
+            ? [whiteboard.title, ...whiteboard.steps.map((step) => `${step.title}. ${step.explanation}`)].join('. ')
+            : visibleText;
 
           // Collect all attachments from message
           const allAttachments: MultimodalAttachment[] = [];
@@ -732,7 +750,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   {/* Exactly one response renderer: structured data never falls through to Markdown. */}
                   {isUser ? (
                     <div className="whitespace-pre-wrap font-mono leading-relaxed text-amber-100">{msg.text}</div>
-                  ) : quiz || deck || session || conceptMap || fillQuiz || exam || lab || labJson || mermaidCode ? (
+                  ) : quiz || deck || session || conceptMap || fillQuiz || exam || lab || labJson || mermaidCode || whiteboard ? (
                     <div className="rounded-lg border border-amber-500/20 bg-black/20 px-3 py-2 text-xs text-amber-200/80">
                       {lang === 'el' ? 'Το διαδραστικό εργαλείο είναι ανοιχτό στο πλαϊνό πάνελ.' : 'Interactive study tool is open in the side panel.'}
                     </div>
@@ -808,7 +826,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   )}
                 </div>
 
-                <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-white/10 bg-black/75 p-1 opacity-0 shadow-lg backdrop-blur transition-opacity group-hover:opacity-100">
+                <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-white/10 bg-black/75 p-1 opacity-100 shadow-lg backdrop-blur transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                  {!isUser && speechText.trim() && 'speechSynthesis' in window && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.speechSynthesis.cancel();
+                        const utterance = new SpeechSynthesisUtterance(speechText.slice(0, 5000));
+                        utterance.lang = lang === 'el' ? 'el-GR' : 'en-US';
+                        window.speechSynthesis.speak(utterance);
+                      }}
+                      className="rounded px-1.5 py-1 text-[10px] text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                      title={lang === 'el' ? 'Ανάγνωση απάντησης' : 'Read answer aloud'}
+                      aria-label={lang === 'el' ? 'Ανάγνωση απάντησης' : 'Read answer aloud'}
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => copyMessage(msg.text, msg.id)}
