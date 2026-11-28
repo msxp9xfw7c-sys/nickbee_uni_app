@@ -47,7 +47,8 @@ interface ChatAreaProps {
   onChemistryWorkspaceOpenChange: (open: boolean) => void;
   chemistryWorkspaceRequest: number;
   layoutMode: 'mobile' | 'desktop';
-  onSendMessage?: (text: string, attachments?: MultimodalAttachment[], mode?: StudyMode) => void;
+  onSendMessage?: (text: string, attachments?: MultimodalAttachment[], mode?: StudyMode) => Promise<string | undefined> | string | undefined;
+  studyMode: StudyMode;
   currentTheme: AppTheme;
   themeSettings: ThemeSettings;
   selectedModel: string;
@@ -161,6 +162,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   chemistryWorkspaceRequest,
   layoutMode,
   onSendMessage,
+  studyMode,
   currentTheme,
   themeSettings,
   selectedModel,
@@ -188,6 +190,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [studyWindowError, setStudyWindowError] = React.useState('');
   const [studyQuestion, setStudyQuestion] = React.useState('');
   const [generationElapsedSeconds, setGenerationElapsedSeconds] = React.useState(0);
+  const [whiteboardStartIndex, setWhiteboardStartIndex] = React.useState(-1);
 
   useEffect(() => {
     const host = document.createElement('div');
@@ -223,12 +226,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const messageIndex = messages.findIndex((message) => message.id === msg.id);
     const previousUser = messages.slice(0, messageIndex).reverse().find((message) => message.role === 'user');
     const study = parsed.studyData;
+    if (previousUser?.text.startsWith('[[NICKBEE_WHITEBOARD_INTERACTION:')) return [];
     if (study.whiteboard) {
       return [{
         id: msg.id,
         label: lang === 'el' ? 'Πίνακας' : 'Whiteboard',
         title: study.whiteboard.title,
-        content: <WhiteboardSteps key={msg.id} board={study.whiteboard} currentTheme={currentTheme} lang={lang} onAskSimpler={(prompt, mode) => onSendMessage?.(prompt, undefined, mode)} />,
+        content: <WhiteboardSteps key={msg.id} board={study.whiteboard} currentTheme={currentTheme} lang={lang} onAskSimpler={(prompt, mode) => onSendMessage?.(prompt, undefined, mode)} onInteract={(prompt) => onSendMessage?.(prompt, undefined, 'whiteboard')} onNewBoard={() => {
+          setWhiteboardStartIndex(messages.length);
+          setSelectedStudyId('whiteboard-welcome');
+          setStudyPanelVisible(true);
+        }} />,
       }];
     }
 
@@ -346,8 +354,40 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     title: lang === 'el' ? 'Χημεία · Περιοδικός πίνακας' : 'Chemistry · Periodic table',
     content: <ChemistryWorkspace currentTheme={currentTheme} lang={lang} onExplainReaction={(prompt) => onSendMessage?.(prompt)} />,
   }] : [];
-  const studyItems = [...chemistryItem, ...generatedStudyItems.filter((item) => !dismissedStudyIds.has(item.id))];
-  const latestStudyId = generatedStudyItems.filter((item) => !dismissedStudyIds.has(item.id)).at(-1)?.id ?? null;
+  const visibleGeneratedItems = generatedStudyItems.filter((item) => !dismissedStudyIds.has(item.id));
+  const latestWhiteboard = visibleGeneratedItems.filter((item) =>
+    item.label === (lang === 'el' ? 'Πίνακας' : 'Whiteboard') &&
+    messages.findIndex((message) => message.id === item.id) > whiteboardStartIndex
+  ).at(-1);
+  const showWhiteboardWelcome = studyMode === 'whiteboard' && !latestWhiteboard;
+  const whiteboardWelcomeItem = showWhiteboardWelcome ? [{
+    id: 'whiteboard-welcome',
+    label: lang === 'el' ? 'Πίνακας' : 'Whiteboard',
+    title: lang === 'el' ? 'Αμφίδρομος πίνακας' : 'Interactive whiteboard',
+    content: (
+      <section className="space-y-4 rounded-2xl border border-cyan-400/20 bg-slate-950/70 p-5 text-slate-100">
+        <div>
+          <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-300">{lang === 'el' ? 'Χώρος παράδοσης' : 'Teaching space'}</p>
+          <h3 className="mt-1 text-lg font-black text-white">{lang === 'el' ? 'Είμαι έτοιμος στον πίνακα.' : 'I am ready at the board.'}</h3>
+          <p className="mt-2 text-sm leading-6 text-slate-300">{lang === 'el' ? 'Τι θες να σου αναλύσω — κάποια έννοια, θεωρία ή άσκηση;' : 'What would you like me to explain — a concept, theory, or exercise?'}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {(lang === 'el'
+            ? ['Εξήγησε μου τις εξισώσεις 2ου βαθμού', 'Λύσε βήμα-βήμα μια άσκηση φυσικής', 'Δείξε μου πώς λειτουργεί η φωτοσύνθεση']
+            : ['Explain quadratic equations', 'Solve a physics exercise step by step', 'Show how photosynthesis works']
+          ).map((example) => (
+            <button key={example} type="button" onClick={() => onSendMessage?.(example, undefined, 'whiteboard')} className="rounded-lg border border-cyan-300/20 bg-cyan-400/5 px-3 py-2 text-left text-xs text-cyan-100 hover:border-cyan-300/50 hover:bg-cyan-400/10">
+              {example}
+            </button>
+          ))}
+        </div>
+      </section>
+    ),
+  }] : [];
+  const studyItems = [...chemistryItem, ...whiteboardWelcomeItem, ...visibleGeneratedItems];
+  const latestStudyId = studyMode === 'whiteboard'
+    ? latestWhiteboard?.id ?? (showWhiteboardWelcome ? 'whiteboard-welcome' : null)
+    : visibleGeneratedItems.at(-1)?.id ?? null;
   const studyPanelOpen = studyPanelVisible;
 
   const navigateToStudyItem = (id: string) => {
@@ -358,6 +398,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   useEffect(() => {
     if (chemistryWorkspaceOpen) navigateToStudyItem('chemistry-workspace');
   }, [chemistryWorkspaceOpen]);
+
+  useEffect(() => {
+    if (studyMode === 'whiteboard') navigateToStudyItem(latestStudyId || 'whiteboard-welcome');
+  }, [studyMode, latestStudyId]);
 
   useEffect(() => {
     if (latestStudyId) navigateToStudyItem(latestStudyId);
@@ -603,7 +647,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             .replace(/```(?:lab|json|flashcards|flashcard|quiz|socratic|fillblanks|exam|conceptmap|concept-map|map|whiteboard)\s*[\s\S]*?```/gi, '')
             .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
             .trim();
-          const cleanedText = requestedLab
+          const whiteboardInteraction = isUser ? msg.text.match(/^\[\[NICKBEE_WHITEBOARD_INTERACTION:(question|check)\]\]/) : null;
+          const cleanedText = whiteboardInteraction
+            ? lang === 'el'
+              ? whiteboardInteraction[1] === 'question' ? 'Απορία στο επιλεγμένο βήμα του πίνακα.' : 'Έλεγχος δικής μου συνέχειας στον πίνακα.'
+              : whiteboardInteraction[1] === 'question' ? 'Question about the selected board step.' : 'Checking my work on the board.'
+            : requestedLab
             ? requestedLabWithoutData
               ? lang === 'el'
                 ? '⚠️ Ζητήθηκε πρόβλεψη αντίδρασης, αλλά η απάντηση δεν περιείχε έγκυρο μοντέλο εργαστηρίου. Η απάντηση εμφανίζεται στην καρτέλα με δυνατότητα επανάληψης.'

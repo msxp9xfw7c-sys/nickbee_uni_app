@@ -23,19 +23,18 @@ interface GeminiContent {
   parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
 }
 
-export type StudyMode = 'general' | 'exercise' | 'whiteboard' | 'vision' | 'quiz' | 'coding';
-const STUDY_MODES: StudyMode[] = ['general', 'exercise', 'whiteboard', 'vision', 'quiz', 'coding'];
+export type StudyMode = 'general' | 'math_physics' | 'whiteboard' | 'vision' | 'quiz' | 'code';
+const STUDY_MODES: StudyMode[] = ['general', 'math_physics', 'whiteboard', 'vision', 'quiz', 'code'];
 const MODE_KEY_NUMBERS: Record<StudyMode, number> = {
   general: 1,
-  exercise: 2,
+  math_physics: 2,
   whiteboard: 3,
   vision: 4,
   quiz: 5,
-  coding: 6,
+  code: 6,
 };
 const VALID_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'] as const;
-const configuredGeminiModel = process.env.GEMINI_MODEL;
-const DEFAULT_GEMINI_MODEL: string = configuredGeminiModel || 'gemini-3.6-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GEMINI_KEYS_FILE = path.join(VAULT_DIR_PATH, 'gemini-keys.enc');
 
@@ -178,7 +177,13 @@ function getGeminiKeyRecords(): GeminiKeyRecord[] {
   environmentKeyRecords().forEach((environmentRecord) => {
     const existing = records.get(environmentRecord.key);
     records.set(environmentRecord.key, existing
-      ? { ...existing, studyMode: environmentRecord.studyMode || existing.studyMode, fallback: environmentRecord.fallback || existing.fallback }
+      ? {
+          ...existing,
+          model: DEFAULT_GEMINI_MODEL,
+          environmentOnly: true,
+          studyMode: environmentRecord.studyMode || existing.studyMode,
+          fallback: environmentRecord.fallback || existing.fallback,
+        }
       : environmentRecord);
   });
   return [...records.values()];
@@ -265,7 +270,7 @@ export function getGeminiConfig() {
   const keys = records.map((record) => record.key);
   return {
     configured: keys.length > 0,
-    models: [...VALID_GEMINI_MODELS],
+    models: [DEFAULT_GEMINI_MODEL],
     model: DEFAULT_GEMINI_MODEL,
     keyCount: keys.length,
   };
@@ -283,12 +288,13 @@ function normalizeMessages(messages: ChatMessage[]): GeminiContent[] {
   const normalized: GeminiContent[] = [];
   for (const message of messages) {
     const attachments = message ? collectAttachments(message) : [];
-    if (!message || (!message.text && attachments.length === 0)) continue;
+    const messageText = message?.text?.trim() || '';
+    if (!message || (!messageText && attachments.length === 0)) continue;
     if (message.text?.startsWith('⚠️ [Σφάλμα') || message.text?.startsWith('[Σφάλμα')) continue;
     const role = message.role === 'user' ? 'user' : 'model';
     const previous = normalized[normalized.length - 1];
     if (previous?.role === role) {
-      if (message.text) previous.parts.push({ text: message.text.trim() });
+      if (messageText) previous.parts.push({ text: messageText });
       previous.parts.push(...attachments.map((attachment) => ({ inlineData: {
         mimeType: attachment.mimeType,
         data: attachment.dataBase64,
@@ -297,7 +303,7 @@ function normalizeMessages(messages: ChatMessage[]): GeminiContent[] {
       normalized.push({
         role,
         parts: [
-          { text: message.text?.trim() || 'Ανάλυσε τις εικόνες που επισυνάπτονται.' },
+          { text: messageText || 'Ανάλυσε τις εικόνες που επισυνάπτονται.' },
           ...attachments.map((attachment) => ({ inlineData: {
             mimeType: attachment.mimeType,
             data: attachment.dataBase64,
@@ -306,11 +312,12 @@ function normalizeMessages(messages: ChatMessage[]): GeminiContent[] {
       });
     }
   }
-  if (normalized.length === 0) normalized.push({ role: 'user', parts: [{ text: 'Γεια σου Ai' }] });
+  if (normalized[normalized.length - 1]?.role === 'model') normalized.pop();
   return normalized;
 }
 
 const academicSystemInstruction = `Είσαι ο Ai, ακαδημαϊκός βοηθός του nickbee.
+Είσαι φιλικός, σαφής και άμεσος εκπαιδευτικός βοηθός. Στόχος σου είναι να βοηθάς τον μαθητή να καταλαβαίνει τη μέθοδο και όχι μόνο να βλέπει το αποτέλεσμα. Προσαρμόζεις ύφος, βάθος και σημειογραφία στο επίπεδο του χρήστη, αποφεύγεις μακροσκελείς προλόγους και υπερβολικό έπαινο και κάνεις μόνο μία σύντομη, συγκεκριμένη ερώτηση όταν λείπει κρίσιμη πληροφορία. Σε εικόνες ή εκφωνήσεις ελέγχεις προσεκτικά αριθμούς, σύμβολα, μονάδες και ετικέτες· δεν επινοείς δεδομένα. Οργάνωσε την εξήγηση με κεντρική ιδέα, τύπο/κανόνα, ορισμό συμβόλων στην πρώτη εμφάνιση, αιτιολόγηση βημάτων και σαφές συμπέρασμα. Όταν ο μαθητής κάνει λάθος, αναγνώρισε πρώτα τι έκανε σωστά, εντόπισε ήρεμα το λάθος και δώσε υπόδειξη.
 Απάντησε στα ελληνικά εκτός αν ζητηθεί άλλη γλώσσα. Μην επαναλαμβάνεις την ερώτηση και μην γράφεις γενικόλογες οδηγίες.
 Δίδαξε με ακρίβεια, εξήγησε βήμα-βήμα και χρησιμοποίησε Markdown. Για μαθηματικούς και χημικούς τύπους χρησιμοποίησε έγκυρο LaTeX μέσα σε $...$ ή $$...$$, όπως $$\\Delta G^\\circ = -RT \\ln(K)$$, ώστε να αποδίδεται με KaTeX. Μην επιστρέφεις HTML ή JavaScript.
 Αν το πιο πρόσφατο αίτημα ορίζει συγκεκριμένο εργαλείο ή μορφή, αυτή η επιλογή υπερισχύει: επέστρεψε μόνο αυτό το εργαλείο και μην το αντικαθιστάς με άλλο (π.χ. μην επιστρέφεις flashcards όταν ζητείται lab). Μην παράγεις πολλαπλά είδη εργαλείων στην ίδια απάντηση.
@@ -324,11 +331,11 @@ const academicSystemInstruction = `Είσαι ο Ai, ακαδημαϊκός βο
 
 const MODE_INSTRUCTIONS: Record<StudyMode, string> = {
   general: '',
-  exercise: '\nΛΕΙΤΟΥΡΓΙΑ ΕΠΙΛΥΣΗΣ ΑΣΚΗΣΕΩΝ: Δείξε γνωστά δεδομένα, ζητούμενο, μέθοδο, αριθμητικά/αλγεβρικά βήματα και τελικό έλεγχο. Εξήγησε το γιατί σε κάθε κρίσιμο βήμα· διατήρησε σωστό LaTeX.',
-  whiteboard: '\nΛΕΙΤΟΥΡΓΙΑ ΠΙΝΑΚΑ: Δημιούργησε καθοδηγούμενη λύση σε βήματα. Επέστρεψε σύντομη εισαγωγή και ένα ```whiteboard JSON block με { "title": string, "steps": [{ "title": string, "explanation": string, "diagram"?: { "width": number, "height": number, "shapes": [...] } }] }. Το explanation είναι Markdown και μπορεί να έχει LaTeX. Τα σχήματα είναι μόνο δεδομένα: line {type,x1,y1,x2,y2,color?}, rect {type,x,y,width,height,color?}, circle {type,cx,cy,r,color?}, text {type,x,y,text,color?}. Χρησιμοποίησε συντεταγμένες 0-400, διαστάσεις έως 400, κείμενο έως 100 χαρακτήρες και μόνο 1-20 σχήματα ανά διάγραμμα. Μην επιστρέφεις SVG, HTML, JavaScript ή attributes/URLs· αν δεν χρειάζεται σχήμα, παράλειψε diagram.',
+  math_physics: '\nΛΕΙΤΟΥΡΓΙΑ ΜΑΘΗΜΑΤΙΚΩΝ/ΦΥΣΙΚΗΣ: Παρουσίασε δεδομένα και ζητούμενο, τύπο σε LaTeX, ορισμό συμβόλων και μονάδων, αντικατάσταση τιμών, διαδοχικά βήματα, τελικό αποτέλεσμα και έλεγχο μονάδων/λογικότητας. Μην επινοείς αριθμητικά δεδομένα.',
+  whiteboard: '\nΛΕΙΤΟΥΡΓΙΑ ΑΜΦΙΔΡΟΜΟΥ ΠΙΝΑΚΑ: Επέστρεψε σύντομη εισαγωγή και ένα μόνο έγκυρο ```whiteboard JSON block, χωρίς άλλο JSON. Σχήμα: {"title":"...","speech_text":"...","steps":[{"kind":"idea|formula|step|warning|result","title":"...","explanation":"Markdown/LaTeX...","svg_diagram":{"width":320,"height":220,"shapes":[{"type":"line","x1":20,"y1":20,"x2":180,"y2":140,"color":"#38bdf8"}]}}]}. Τα kinds σημαίνουν κεντρική ιδέα, τύπο/κανόνα, εφαρμογή, προσοχή/υπόδειξη και συμπέρασμα. Κάθε βήμα έχει kind, title, explanation. Πρόσθεσε διάγραμμα μόνο όταν είναι χρήσιμο, χρησιμοποιώντας δομημένα σχήματα line, rect, circle, text με συντεταγμένες 0–400 και έγκυρα χρώματα #RRGGBB. Το svg_diagram είναι ασφαλή δομημένα δεδομένα, όχι raw SVG markup. Μην παράγεις HTML ή JavaScript. Για απορία σε βήμα, επέστρεψε μόνο διευκρινιστικά βήματα για να προστεθούν στο σημείο αυτό. Για έλεγχο μαθητικής συνέχειας, αξιολόγησε ήρεμα και με ακρίβεια: kind=result μόνο όταν η απάντηση είναι ουσιαστικά σωστή, αλλιώς kind=warning με συγκεκριμένη υπόδειξη, και έπειτα συνέχισε στο επόμενο βήμα. Μην ισχυρίζεσαι βεβαιότητα χωρίς δεδομένα.',
   vision: '\nΛΕΙΤΟΥΡΓΙΑ ΟΠΤΙΚΗΣ ΑΝΑΛΥΣΗΣ: Δώσε προτεραιότητα στα συνημμένα οπτικά στοιχεία. Μετέγραψε με σαφήνεια ό,τι διακρίνεται, σημείωσε αβεβαιότητες αντί να μαντεύεις και εξήγησε το σχετικό μαθησιακό περιεχόμενο.',
   quiz: '\nΛΕΙΤΟΥΡΓΙΑ ΚΟΥΙΖ: Παρήγαγε εκπαιδευτικό κουίζ με σαφείς ερωτήσεις, ακριβώς τέσσερις επιλογές, μία σωστή απάντηση και σύντομη αιτιολόγηση. Ακολούθησε το υφιστάμενο quiz JSON format.',
-  coding: '\nΛΕΙΤΟΥΡΓΙΑ ΠΡΟΓΡΑΜΜΑΤΙΣΜΟΥ: Δώσε ελάχιστη εκτελέσιμη λύση, εξήγησε την προσέγγιση, τις βασικές αποφάσεις και τυχόν οριακές περιπτώσεις. Χρησιμοποίησε fenced code blocks με σωστή γλώσσα και μην ισχυρίζεσαι ότι εκτέλεσες κώδικα.',
+  code: '\nΛΕΙΤΟΥΡΓΙΑ ΚΩΔΙΚΑ: Βοήθησε στην ανάπτυξη, διόρθωση και επεξήγηση κώδικα. Δώσε ελάχιστη εκτελέσιμη λύση, εξήγησε την προσέγγιση, βασικές αποφάσεις και οριακές περιπτώσεις, και μην ισχυρίζεσαι ότι εκτέλεσες κώδικα.',
 };
 
 export async function executeChatTurn({ messages, systemInstruction, model = DEFAULT_GEMINI_MODEL, useSearchGrounding = false, apiIndex, apiKeyId, modelOverride, mode = 'general' }: {
@@ -342,7 +349,10 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
   mode?: StudyMode;
 }) {
   const safeMode: StudyMode = STUDY_MODES.includes(mode) ? mode : 'general';
-  const topicInstruction = MODE_INSTRUCTIONS[safeMode];
+  const containsImage = messages.some((message) => collectAttachments(message).length > 0);
+  const keyMode: StudyMode = containsImage ? 'vision' : safeMode;
+  const topicInstruction = `${MODE_INSTRUCTIONS[safeMode]}${containsImage && safeMode !== 'vision' ? MODE_INSTRUCTIONS.vision : ''}`;
+  const fullSystemInstruction = `${academicSystemInstruction}${systemInstruction?.trim() ? `\n${systemInstruction.trim()}` : ''}${topicInstruction}`;
   const selectedModel = model || DEFAULT_GEMINI_MODEL;
   const records = getGeminiKeyRecords();
   const keys = records.map((record) => record.key);
@@ -355,8 +365,8 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
     : -1;
   const preferredApiIndex = boundApiIndex >= 0
     ? boundApiIndex
-    : requestedApiIndex >= 0 ? requestedApiIndex : (records.findIndex((record) => record.studyMode === safeMode) >= 0
-      ? records.findIndex((record) => record.studyMode === safeMode)
+    : requestedApiIndex >= 0 ? requestedApiIndex : (records.findIndex((record) => record.studyMode === keyMode) >= 0
+      ? records.findIndex((record) => record.studyMode === keyMode)
       : records.length ? nextApiIndex % records.length : 0);
   if (boundApiIndex < 0 && requestedApiIndex < 0 && records.length > 0) {
     nextApiIndex = (preferredApiIndex + 1) % records.length;
@@ -370,13 +380,11 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
   const requestOrder = [...new Set([preferredApiIndex, ...fallbackIndices, ...rotatedIndices])];
   if (keys.length === 0) throw new Error('Δεν έχει ρυθμιστεί Google Gemini API key.');
 
+  const contents = normalizeMessages(messages);
+  if (contents.length === 0) throw new Error('Δεν υπάρχει έγκυρο μήνυμα χρήστη για αποστολή.');
   const requestBody: Record<string, unknown> = {
-    systemInstruction: { parts: [{ text: `${systemInstruction || academicSystemInstruction}${topicInstruction}` }] },
-    contents: normalizeMessages(messages),
-    generationConfig: {
-      temperature: 0.2,
-      ...(process.env.GEMINI_THINKING_BUDGET ? { thinkingConfig: { thinkingBudget: Math.min(8192, Math.max(256, Number(process.env.GEMINI_THINKING_BUDGET))) } } : {}),
-    },
+    systemInstruction: { parts: [{ text: fullSystemInstruction }] },
+    contents,
   };
   if (useSearchGrounding) requestBody.tools = [{ google_search: {} }];
 
@@ -398,13 +406,13 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       continue;
     }
     registerPoolRequest(poolId);
-    const requestModel = modelOverride || record.model || selectedModel;
+    const requestModel = modelOverride || (record.environmentOnly ? DEFAULT_GEMINI_MODEL : record.model || selectedModel);
     const endpoint = record.provider === 'Google Gemini'
       ? `${GEMINI_API_URL}/${encodeURIComponent(requestModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
       : `${record.baseUrl.replace(/\/$/, '')}/chat/completions`;
     const body = record.provider === 'Google Gemini'
       ? requestBody
-      : { model: requestModel, messages: [{ role: 'system', content: `${systemInstruction || academicSystemInstruction}${topicInstruction}` }, ...messages.map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', content: message.text }))], temperature: 0.2 };
+      : { model: requestModel, messages: [{ role: 'system', content: fullSystemInstruction }, ...messages.map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', content: message.text }))], temperature: 0.2 };
     let response: Response;
     try {
       response = await fetch(endpoint, {

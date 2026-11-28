@@ -56,11 +56,11 @@ interface SpeechRecognitionLike {
 
 const STUDY_MODE_LABELS: Record<StudyMode, { el: string; en: string }> = {
   general: { el: 'Γενικά', en: 'General' },
-  exercise: { el: 'Επίλυση ασκήσεων', en: 'Solve exercises' },
-  whiteboard: { el: 'Πίνακας βημάτων', en: 'Whiteboard' },
-  vision: { el: 'Ανάλυση εικόνας', en: 'Vision' },
+  math_physics: { el: 'Ασκήσεις', en: 'Math & Physics' },
+  whiteboard: { el: 'Πίνακας', en: 'Whiteboard' },
+  vision: { el: 'Φωτογραφία', en: 'Photo analysis' },
   quiz: { el: 'Κουίζ', en: 'Quiz' },
-  coding: { el: 'Προγραμματισμός', en: 'Coding' },
+  code: { el: 'Κώδικας', en: 'Coding' },
 };
 
 export const InputBar: React.FC<InputBarProps> = ({

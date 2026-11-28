@@ -82,7 +82,9 @@ export default function App() {
   const [lang, setLang] = useState<'el' | 'en'>('el');
   const [studyMode, setStudyMode] = useState<StudyMode>(() => {
     const saved = localStorage.getItem('nickbee-study-mode');
-    return ['general', 'exercise', 'whiteboard', 'vision', 'quiz', 'coding'].includes(saved || '')
+    if (saved === 'exercise') return 'math_physics';
+    if (saved === 'coding') return 'code';
+    return ['general', 'math_physics', 'whiteboard', 'vision', 'quiz', 'code'].includes(saved || '')
       ? saved as StudyMode
       : 'general';
   });
@@ -91,7 +93,7 @@ export default function App() {
   const [selectedModel, setSelectedModel] = useState<string>(() => {
     const saved = localStorage.getItem('nickbee_model');
     const validModels = ['gemini-3.6-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'];
-    return saved && validModels.includes(saved) ? saved : 'gemini-3.6-flash';
+    return saved === 'gemini-3.6-flash' && validModels.includes(saved) ? saved : 'gemini-3.6-flash';
   });
 
   // Themes and visual settings
@@ -513,6 +515,7 @@ export default function App() {
               chemistryWorkspaceRequest={chemistryWorkspaceRequest}
               layoutMode={layoutMode}
               onSendMessage={handleSendMessage}
+              studyMode={studyMode}
               onQuickCommand={(cmd) => {
                 if (cmd === 'upload') {
                   const input = document.querySelector('input[type="file"]') as HTMLInputElement;
