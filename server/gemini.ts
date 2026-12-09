@@ -35,8 +35,14 @@ const MODE_KEY_NUMBERS: Record<StudyMode, number> = {
 };
 const VALID_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'] as const;
 const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
+const FALLBACK_GEMINI_MODEL = 'gemini-2.5-flash';
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GEMINI_KEYS_FILE = path.join(VAULT_DIR_PATH, 'gemini-keys.enc');
+
+function waitForRetry(attempt: number): Promise<void> {
+  const delayMs = Math.min(800 * 2 ** attempt, 2500) + Math.random() * 250;
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
 
 function sanitizePlainTextMath(text: string): string {
   return text
@@ -318,7 +324,7 @@ function normalizeMessages(messages: ChatMessage[]): GeminiContent[] {
 
 const academicSystemInstruction = `Είσαι ο Ai, ακαδημαϊκός βοηθός του nickbee.
 Είσαι φιλικός, σαφής και άμεσος εκπαιδευτικός βοηθός. Στόχος σου είναι να βοηθάς τον μαθητή να καταλαβαίνει τη μέθοδο και όχι μόνο να βλέπει το αποτέλεσμα. Προσαρμόζεις ύφος, βάθος και σημειογραφία στο επίπεδο του χρήστη, αποφεύγεις μακροσκελείς προλόγους και υπερβολικό έπαινο και κάνεις μόνο μία σύντομη, συγκεκριμένη ερώτηση όταν λείπει κρίσιμη πληροφορία. Σε εικόνες ή εκφωνήσεις ελέγχεις προσεκτικά αριθμούς, σύμβολα, μονάδες και ετικέτες· δεν επινοείς δεδομένα. Οργάνωσε την εξήγηση με κεντρική ιδέα, τύπο/κανόνα, ορισμό συμβόλων στην πρώτη εμφάνιση, αιτιολόγηση βημάτων και σαφές συμπέρασμα. Όταν ο μαθητής κάνει λάθος, αναγνώρισε πρώτα τι έκανε σωστά, εντόπισε ήρεμα το λάθος και δώσε υπόδειξη.
-Απάντησε στα ελληνικά εκτός αν ζητηθεί άλλη γλώσσα. Μην επαναλαμβάνεις την ερώτηση και μην γράφεις γενικόλογες οδηγίες.
+Απάντησε στα ελληνικά εκτός αν ζητηθεί άλλη γλώσσα. Σε ελληνικά μαθήματα προτίμησε την καθιερωμένη ελληνική ορολογία (ημίτονο, συνημίτονο, εφαπτομένη, διακρίνουσα, ρίζες) αντί αχρείαστων αγγλικών όρων. Για χημεία γράφε σωστά τους δείκτες και τα φορτία, με LaTeX ή Unicode, και έλεγχε τη στοιχειομετρία. Μην επαναλαμβάνεις την ερώτηση και μην γράφεις γενικόλογες οδηγίες.
 Δίδαξε με ακρίβεια, εξήγησε βήμα-βήμα και χρησιμοποίησε Markdown. Για μαθηματικούς και χημικούς τύπους χρησιμοποίησε έγκυρο LaTeX μέσα σε $...$ ή $$...$$, όπως $$\\Delta G^\\circ = -RT \\ln(K)$$, ώστε να αποδίδεται με KaTeX. Μην επιστρέφεις HTML ή JavaScript.
 Αν το πιο πρόσφατο αίτημα ορίζει συγκεκριμένο εργαλείο ή μορφή, αυτή η επιλογή υπερισχύει: επέστρεψε μόνο αυτό το εργαλείο και μην το αντικαθιστάς με άλλο (π.χ. μην επιστρέφεις flashcards όταν ζητείται lab). Μην παράγεις πολλαπλά είδη εργαλείων στην ίδια απάντηση.
 Όταν ζητείται κουίζ, επέστρεψε πρώτα σύντομη εισαγωγή και μετά ΕΝΑ μόνο έγκυρο JSON σε quiz markdown block. Το JSON πρέπει να έχει title, courseName, difficulty και questions. Κάθε question πρέπει να έχει id, question, ακριβώς 4 options, correctIndex από 0 έως 3, explanation και topic. Μην χρησιμοποιήσεις πεδίο answer. Μην βάλεις δεύτερο JSON, σχόλια ή κείμενο μέσα στο JSON.
@@ -338,6 +344,21 @@ const MODE_INSTRUCTIONS: Record<StudyMode, string> = {
   code: '\nΛΕΙΤΟΥΡΓΙΑ ΚΩΔΙΚΑ: Βοήθησε στην ανάπτυξη, διόρθωση και επεξήγηση κώδικα. Δώσε ελάχιστη εκτελέσιμη λύση, εξήγησε την προσέγγιση, βασικές αποφάσεις και οριακές περιπτώσεις, και μην ισχυρίζεσαι ότι εκτέλεσες κώδικα.',
 };
 
+export function buildChatSystemInstruction({
+  messages,
+  systemInstruction,
+  mode = 'general',
+}: {
+  messages: ChatMessage[];
+  systemInstruction?: string;
+  mode?: StudyMode;
+}): string {
+  const safeMode: StudyMode = STUDY_MODES.includes(mode) ? mode : 'general';
+  const containsImage = messages.some((message) => collectAttachments(message).length > 0);
+  const topicInstruction = `${MODE_INSTRUCTIONS[safeMode]}${containsImage && safeMode !== 'vision' ? MODE_INSTRUCTIONS.vision : ''}`;
+  return `${academicSystemInstruction}${systemInstruction?.trim() ? `\n${systemInstruction.trim()}` : ''}${topicInstruction}`;
+}
+
 export async function executeChatTurn({ messages, systemInstruction, model = DEFAULT_GEMINI_MODEL, useSearchGrounding = false, apiIndex, apiKeyId, modelOverride, mode = 'general' }: {
   messages: ChatMessage[];
   systemInstruction?: string;
@@ -351,8 +372,7 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
   const safeMode: StudyMode = STUDY_MODES.includes(mode) ? mode : 'general';
   const containsImage = messages.some((message) => collectAttachments(message).length > 0);
   const keyMode: StudyMode = containsImage ? 'vision' : safeMode;
-  const topicInstruction = `${MODE_INSTRUCTIONS[safeMode]}${containsImage && safeMode !== 'vision' ? MODE_INSTRUCTIONS.vision : ''}`;
-  const fullSystemInstruction = `${academicSystemInstruction}${systemInstruction?.trim() ? `\n${systemInstruction.trim()}` : ''}${topicInstruction}`;
+  const fullSystemInstruction = buildChatSystemInstruction({ messages, systemInstruction, mode: safeMode });
   const selectedModel = model || DEFAULT_GEMINI_MODEL;
   const records = getGeminiKeyRecords();
   const keys = records.map((record) => record.key);
@@ -389,24 +409,50 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
   if (useSearchGrounding) requestBody.tools = [{ google_search: {} }];
 
   let lastError = 'Δεν ήταν δυνατή η σύνδεση με το Google Gemini API.';
-  for (const keyIndex of requestOrder) {
-    const apiKey = records[keyIndex].key;
-    const record = records[keyIndex];
-    const poolId = quotaPoolId(record);
-    const limitedUntil = rateLimitedUntil.get(poolId) || 0;
-    const usage = getPoolUsage(poolId);
-    if (limitedUntil > Date.now()) {
-      lastError = `${record.label}: Rate Limit μέχρι ${new Date(limitedUntil).toISOString()}.`;
-      continue;
-    }
-    if (usage.rpdUsed >= rpdLimit || usage.rpmUsed >= rpmLimit) {
-      if (usage.rpmUsed >= rpmLimit) rateLimitedUntil.set(poolId, Date.now() + 60_000);
-      rateLimitReason.set(poolId, usage.rpmUsed >= rpmLimit ? 'RPM limit' : 'Daily Quota');
-      lastError = `${record.label}: ${usage.rpmUsed >= rpmLimit ? 'RPM limit' : 'Daily Quota'} exceeded.`;
-      continue;
-    }
-    registerPoolRequest(poolId);
-    const requestModel = modelOverride || (record.environmentOnly ? DEFAULT_GEMINI_MODEL : record.model || selectedModel);
+  let retryAttempt = 0;
+  let waitBeforeNextRequest = false;
+  let sawHighDemand = false;
+  const failureKinds = new Set<'high-demand' | 'rate-limit' | 'network' | 'configuration' | 'api-error'>();
+
+  for (let modelPass = 0; modelPass < 2; modelPass += 1) {
+    if (modelPass === 1 && (modelOverride || !sawHighDemand)) break;
+    for (const keyIndex of requestOrder) {
+      const apiKey = records[keyIndex].key;
+      const record = records[keyIndex];
+      const primaryModel = modelOverride || (record.environmentOnly ? DEFAULT_GEMINI_MODEL : record.model || selectedModel);
+      const requestModel = modelPass === 1 && record.provider === 'Google Gemini'
+        ? FALLBACK_GEMINI_MODEL
+        : primaryModel;
+      const poolId = quotaPoolId({ ...record, model: requestModel });
+      const limitedUntil = rateLimitedUntil.get(poolId) || 0;
+      const usage = getPoolUsage(poolId);
+      if (limitedUntil > Date.now()) {
+        const reason = rateLimitReason.get(poolId) || 'RPM limit';
+        lastError = `${record.label}: ${reason} μέχρι ${new Date(limitedUntil).toISOString()}.`;
+        if (reason === 'High Demand') {
+          sawHighDemand = true;
+          failureKinds.add('high-demand');
+        } else if (reason === 'RPM limit' || reason === 'Daily Quota') {
+          failureKinds.add('rate-limit');
+        } else {
+          failureKinds.add('network');
+        }
+        continue;
+      }
+      if (usage.rpdUsed >= rpdLimit || usage.rpmUsed >= rpmLimit) {
+        if (usage.rpmUsed >= rpmLimit) rateLimitedUntil.set(poolId, Date.now() + 60_000);
+        const reason = usage.rpmUsed >= rpmLimit ? 'RPM limit' : 'Daily Quota';
+        rateLimitReason.set(poolId, reason);
+        lastError = `${record.label}: ${reason} exceeded.`;
+        failureKinds.add('rate-limit');
+        continue;
+      }
+      if (waitBeforeNextRequest) {
+        await waitForRetry(retryAttempt);
+        retryAttempt += 1;
+        waitBeforeNextRequest = false;
+      }
+      registerPoolRequest(poolId);
     const endpoint = record.provider === 'Google Gemini'
       ? `${GEMINI_API_URL}/${encodeURIComponent(requestModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
       : `${record.baseUrl.replace(/\/$/, '')}/chat/completions`;
@@ -424,6 +470,8 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       lastError = 'Δεν ήταν δυνατή η σύνδεση με το Google Gemini API.';
       rateLimitedUntil.set(poolId, Date.now() + 10_000);
       rateLimitReason.set(poolId, 'Network Error');
+      failureKinds.add('network');
+      waitBeforeNextRequest = true;
       continue;
     }
     let data: {
@@ -441,11 +489,25 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
     if (!response.ok) {
       lastError = data.error?.message || `Το Google Gemini API επέστρεψε HTTP ${response.status}.`;
       const errorCode = data.error?.status || data.error?.code;
+      const isHighDemand = response.status === 503 || /high demand/i.test(lastError);
+      if (isHighDemand) {
+        sawHighDemand = true;
+        failureKinds.add('high-demand');
+        if (response.status === 429 || errorCode === 'RESOURCE_EXHAUSTED') failureKinds.add('rate-limit');
+        const retryAfter = Number(response.headers.get('retry-after'));
+        const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 10_000;
+        rateLimitedUntil.set(poolId, Date.now() + cooldownMs);
+        rateLimitReason.set(poolId, 'High Demand');
+        waitBeforeNextRequest = true;
+        continue;
+      }
       if (response.status === 429 || errorCode === 'RESOURCE_EXHAUSTED') {
         const retryAfter = Number(response.headers.get('retry-after'));
         const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 60_000;
         rateLimitedUntil.set(poolId, Date.now() + cooldownMs);
         rateLimitReason.set(poolId, /quota|resource exhausted/i.test(lastError) ? 'Daily Quota' : 'RPM limit');
+        failureKinds.add('rate-limit');
+        waitBeforeNextRequest = true;
         continue;
       }
       if (response.status === 408 || response.status >= 500) {
@@ -453,9 +515,12 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
         const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 10_000;
         rateLimitedUntil.set(poolId, Date.now() + cooldownMs);
         rateLimitReason.set(poolId, 'Service Busy');
+        failureKinds.add('network');
+        waitBeforeNextRequest = true;
         continue;
       }
       if (response.status === 401 || response.status === 403) {
+        failureKinds.add('configuration');
         continue;
       }
       const isModelAvailabilityError = (response.status === 400 || response.status === 404)
@@ -465,24 +530,34 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
         saveGeminiKeys(records);
         return executeChatTurn({ messages, systemInstruction, model: selectedModel, useSearchGrounding, apiIndex: keyIndex, apiKeyId, modelOverride: DEFAULT_GEMINI_MODEL, mode: safeMode });
       }
-      throw new Error(lastError);
+      failureKinds.add('api-error');
+      throw new Error(`Σφάλμα κλήσης ή ρυθμίσεων Gemini: ${lastError}`);
     }
     records[keyIndex].lastUsedAt = new Date().toISOString();
     if (!apiKeyId) activeApiIndex = keyIndex;
     saveGeminiKeys(records);
-  const candidate = data.candidates?.[0];
-  const groundingSources = (candidate?.groundingMetadata?.groundingChunks || [])
-    .map((chunk) => chunk.web)
-    .filter((source): source is { title?: string; uri?: string } => Boolean(source?.uri))
-    .map((source) => ({ title: source.title || source.uri || 'Google source', url: source.uri || '' }));
-  return {
-    text: sanitizePlainTextMath(record.provider === 'Google Gemini' ? candidate?.content?.parts?.map((part) => part.text || '').join('') || '' : (data as any).choices?.[0]?.message?.content || ''),
-    modelUsed: requestModel,
-    apiKeyFingerprint: keyFingerprint(apiKey),
-    apiIndex: keyIndex,
-    keySwitched: keyIndex !== preferredApiIndex,
-    groundingSources,
-  };
+    const candidate = data.candidates?.[0];
+    const groundingSources = (candidate?.groundingMetadata?.groundingChunks || [])
+      .map((chunk) => chunk.web)
+      .filter((source): source is { title?: string; uri?: string } => Boolean(source?.uri))
+      .map((source) => ({ title: source.title || source.uri || 'Google source', url: source.uri || '' }));
+    return {
+      text: sanitizePlainTextMath(record.provider === 'Google Gemini' ? candidate?.content?.parts?.map((part) => part.text || '').join('') || '' : (data as any).choices?.[0]?.message?.content || ''),
+      modelUsed: requestModel,
+      apiKeyFingerprint: keyFingerprint(apiKey),
+      apiIndex: keyIndex,
+      keySwitched: keyIndex !== preferredApiIndex,
+      groundingSources,
+    };
+    }
   }
-  throw new Error(`Όλα τα Google API keys απέτυχαν. Τελευταίο σφάλμα: ${lastError}`);
+
+  const causes: string[] = [];
+  if (failureKinds.has('high-demand')) causes.push('Υψηλός φόρτος μοντέλου (503/high demand), ακόμη και μετά τη δοκιμή εφεδρικού μοντέλου.');
+  if (failureKinds.has('rate-limit')) causes.push('Το όριο αιτημάτων/ποσόστωσης (429) έχει εξαντληθεί για τα διαθέσιμα keys.');
+  if (failureKinds.has('network')) causes.push('Παρουσιάστηκε προσωρινό σφάλμα δικτύου ή διακομιστή.');
+  if (failureKinds.has('configuration')) causes.push('Έλεγξε την εγκυρότητα και τα δικαιώματα των API keys (401/403).');
+  if (failureKinds.has('api-error')) causes.push('Παρουσιάστηκε σφάλμα κλήσης ή ρυθμίσεων API.');
+  if (causes.length === 0) causes.push('Δεν υπάρχει διαθέσιμο key αυτή τη στιγμή.');
+  throw new Error(`${causes.join(' ')} Τελευταία λεπτομέρεια: ${lastError}`);
 }

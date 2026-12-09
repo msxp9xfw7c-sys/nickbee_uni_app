@@ -17,6 +17,8 @@ import {
   Sparkles,
   BookOpen,
   Volume2,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { ChatMessage, AppTheme, ThemeSettings, QuizData, MultimodalAttachment, ConceptMap as ConceptMapData, FillInBlanksQuiz, FlashcardDeck as FlashcardDeckData, SocraticSession, ExamSession, StudyMode } from '../types';
 import { InteractiveQuiz } from './InteractiveQuiz';
@@ -35,7 +37,11 @@ import { parseSocraticFromText } from '../utils/socraticParser';
 import { parseFillInBlanksFromText } from '../utils/fillInBlanksParser';
 import { parseExamFromText } from '../utils/examParser';
 import { parseConceptMapFromText } from '../utils/conceptMapParser';
+import { parseInteractiveWhiteboard } from '../utils/interactiveWhiteboardParser';
+import type { InteractiveWhiteboardStep } from '../utils/interactiveWhiteboardParser';
+import { getReliableResponseEstimate } from '../utils/responseTimeEstimator';
 import { parseWhiteboardBlock, WhiteboardSteps } from './WhiteboardSteps';
+import { InteractiveWhiteboard } from './InteractiveWhiteboard';
 
 interface ChatAreaProps {
   messages: ChatMessage[];
@@ -47,8 +53,9 @@ interface ChatAreaProps {
   onChemistryWorkspaceOpenChange: (open: boolean) => void;
   chemistryWorkspaceRequest: number;
   layoutMode: 'mobile' | 'desktop';
-  onSendMessage?: (text: string, attachments?: MultimodalAttachment[], mode?: StudyMode) => Promise<string | undefined> | string | undefined;
+  onSendMessage?: (text: string, attachments?: MultimodalAttachment[], mode?: StudyMode, displayText?: string) => Promise<string | undefined> | string | undefined;
   studyMode: StudyMode;
+  interactiveBoardEnabled: boolean;
   currentTheme: AppTheme;
   themeSettings: ThemeSettings;
   selectedModel: string;
@@ -114,6 +121,7 @@ function isInteractiveLabRequest(text: string): boolean {
 }
 
 function extractStudyData(text: string) {
+  const interactiveBoard = parseInteractiveWhiteboard(text);
   const whiteboard = parseWhiteboardBlock(text);
   const flashcards = parseFlashcardsFromText(text);
   const socratic = parseSocraticFromText(text);
@@ -138,7 +146,9 @@ function extractStudyData(text: string) {
     ? whiteboard.cleanedText
     : undefined;
   return {
-    cleanedText: parsedText || (mapBlock || labBlock || mermaidBlock ? text.replace(mapBlock?.[0] || labBlock?.block || mermaidBlock?.[0] || '', '').trim() : whiteboard.cleanedText),
+    cleanedText: interactiveBoard.board
+      ? interactiveBoard.cleanedText
+      : parsedText || (mapBlock || labBlock || mermaidBlock ? text.replace(mapBlock?.[0] || labBlock?.block || mermaidBlock?.[0] || '', '').trim() : whiteboard.cleanedText),
     deck: flashcards.deck,
     session: socratic.session,
     fillQuiz: fillBlanks.quiz,
@@ -148,7 +158,24 @@ function extractStudyData(text: string) {
     labJson: labBlock?.raw || null,
     mermaidCode: mermaidBlock?.[1]?.trim() || null,
     whiteboard: whiteboard.board,
+    interactiveWhiteboard: interactiveBoard.board,
   };
+}
+
+function getUserPrompt(message: ChatMessage): string {
+  return message.internalPrompt || message.text;
+}
+
+function formatResponseDuration(durationMs: number, lang: 'el' | 'en'): string {
+  const totalSeconds = Math.max(0, durationMs / 1000);
+  if (totalSeconds < 60) {
+    const seconds = new Intl.NumberFormat(lang === 'el' ? 'el-GR' : 'en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(totalSeconds);
+    return lang === 'el' ? `Απαντήθηκε σε ${seconds} δευτ.` : `Answered in ${seconds} sec.`;
+  }
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = Math.floor(totalSeconds % 60);
+  if (lang === 'el') return `Απαντήθηκε σε ${minutes} ${minutes === 1 ? 'λεπτό' : 'λεπτά'} ${seconds} δευτ.`;
+  return `Answered in ${minutes} min ${seconds} sec.`;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
@@ -163,6 +190,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   layoutMode,
   onSendMessage,
   studyMode,
+  interactiveBoardEnabled,
   currentTheme,
   themeSettings,
   selectedModel,
@@ -188,9 +216,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [isResizingColumns, setIsResizingColumns] = React.useState(false);
   const [studyWindow, setStudyWindow] = React.useState<Window | null>(null);
   const [studyWindowError, setStudyWindowError] = React.useState('');
+  const [studyExpanded, setStudyExpanded] = React.useState(false);
   const [studyQuestion, setStudyQuestion] = React.useState('');
-  const [generationElapsedSeconds, setGenerationElapsedSeconds] = React.useState(0);
+  const [generationElapsedMs, setGenerationElapsedMs] = React.useState(0);
   const [whiteboardStartIndex, setWhiteboardStartIndex] = React.useState(-1);
+  const [activeWhiteboardContext, setActiveWhiteboardContext] = React.useState<{
+    id: string;
+    title: string;
+    stepIndex: number;
+    totalSteps: number;
+    board: string;
+    speech: string;
+  } | null>(null);
 
   useEffect(() => {
     const host = document.createElement('div');
@@ -200,19 +237,46 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   useEffect(() => {
     if (!isGenerating) {
-      setGenerationElapsedSeconds(0);
+      setGenerationElapsedMs(0);
       return;
     }
 
-    const startedAt = Date.now();
-    const updateElapsed = () => setGenerationElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    const startedAt = performance.now();
+    const updateElapsed = () => setGenerationElapsedMs(performance.now() - startedAt);
     updateElapsed();
-    const timer = window.setInterval(updateElapsed, 1000);
+    const timer = window.setInterval(updateElapsed, 100);
     return () => window.clearInterval(timer);
   }, [isGenerating]);
 
-  const elapsedMinutes = Math.floor(generationElapsedSeconds / 60).toString().padStart(2, '0');
-  const elapsedSeconds = (generationElapsedSeconds % 60).toString().padStart(2, '0');
+  const pendingUserMessage = isGenerating ? [...messages].reverse().find((message) => message.role === 'user') : undefined;
+  const estimateMode = pendingUserMessage?.requestMode || (interactiveBoardEnabled ? 'interactive_board' : studyMode);
+  const estimatedResponseSeconds = pendingUserMessage
+    ? getReliableResponseEstimate(
+      pendingUserMessage.requestModel || selectedModel,
+      estimateMode,
+      getUserPrompt(pendingUserMessage),
+      pendingUserMessage.attachments?.length ?? (pendingUserMessage.attachment ? 1 : 0),
+    )
+    : null;
+  const elapsedSeconds = new Intl.NumberFormat(lang === 'el' ? 'el-GR' : 'en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+    .format(generationElapsedMs / 1000);
+  const reportActiveWhiteboardStep = React.useCallback((
+    id: string,
+    title: string,
+    step: InteractiveWhiteboardStep,
+    index: number,
+    totalSteps: number,
+  ) => {
+    setActiveWhiteboardContext((current) => {
+      if (
+        current?.id === id &&
+        current.stepIndex === index &&
+        current.board === step.board &&
+        current.speech === step.speech
+      ) return current;
+      return { id, title, stepIndex: index, totalSteps, board: step.board, speech: step.speech };
+    });
+  }, []);
   const parsedMessages = new Map(messages.flatMap((msg) => {
     if (msg.role !== 'model') return [];
     return [[msg.id, { quizData: extractQuizData(msg.text), studyData: extractStudyData(msg.text) }] as const];
@@ -240,14 +304,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       }];
     }
 
-    if (previousUser && isInteractiveLabRequest(previousUser.text)) {
+    if (previousUser && isInteractiveLabRequest(getUserPrompt(previousUser))) {
       if (study.labJson) {
         return [{
           id: msg.id,
           label: lang === 'el' ? 'Εργαστήριο' : 'Lab',
           title: lang === 'el' ? 'Διαδραστικό εργαστήριο' : 'Interactive lab',
           content: <InteractiveLabViewer key={msg.id} rawJson={study.labJson} currentTheme={currentTheme} lang={lang} isActive={studyPanelVisible && selectedStudyId === msg.id} onRetry={() => {
-            onSendMessage?.(`${previousUser.text}\n\nΑυστηρά ζήτησα εργαστήριο. Απάντησε μόνο με ένα έγκυρο JSON μέσα σε block \`\`\`lab. Μην δημιουργήσεις quiz, flashcards ή άλλο εργαλείο.`, previousUser.attachments);
+            onSendMessage?.(`${getUserPrompt(previousUser)}\n\nΑυστηρά ζήτησα εργαστήριο. Απάντησε μόνο με ένα έγκυρο JSON μέσα σε block \`\`\`lab. Μην δημιουργήσεις quiz, flashcards ή άλλο εργαλείο.`, previousUser.attachments, undefined, previousUser.internalPrompt ? previousUser.text : undefined);
           }} />,
         }];
       }
@@ -268,12 +332,31 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             )}
             <button
               type="button"
-              onClick={() => onSendMessage?.(`${previousUser.text}\n\nΗ προηγούμενη απάντηση δεν έγινε ορατό Interactive Lab. Επανέλαβε την πρόβλεψη και επέστρεψε μόνο ένα πλήρες, έγκυρο JSON σε block \`\`\`lab, με scene:"reaction", equation, species και steps. Μην δημιουργήσεις quiz, flashcards ή άλλο εργαλείο.`, previousUser.attachments)}
+              onClick={() => onSendMessage?.(`${getUserPrompt(previousUser)}\n\nΗ προηγούμενη απάντηση δεν έγινε ορατό Interactive Lab. Επανέλαβε την πρόβλεψη και επέστρεψε μόνο ένα πλήρες, έγκυρο JSON σε block \`\`\`lab, με scene:"reaction", equation, species και steps. Μην δημιουργήσεις quiz, flashcards ή άλλο εργαλείο.`, previousUser.attachments, undefined, previousUser.internalPrompt ? previousUser.text : undefined)}
               className="mt-3 rounded-lg border border-amber-300/30 bg-amber-400/10 px-3 py-2 text-xs font-bold hover:bg-amber-400/20"
             >
               {lang === 'el' ? 'Δοκίμασε ξανά την πρόβλεψη' : 'Retry the prediction'}
             </button>
           </div>
+        ),
+      }];
+    }
+
+    const interactiveWhiteboard = study.interactiveWhiteboard;
+    if (interactiveWhiteboard) {
+      return [{
+        id: msg.id,
+        label: lang === 'el' ? 'Πίνακας' : 'Whiteboard',
+        title: interactiveWhiteboard.title,
+        content: (
+          <InteractiveWhiteboard
+            key={msg.id}
+            board={interactiveWhiteboard}
+            currentTheme={currentTheme}
+            lang={lang}
+            isActive={studyPanelVisible && selectedStudyId === msg.id}
+            onActiveStepChange={(step, index) => reportActiveWhiteboardStep(msg.id, interactiveWhiteboard.title, step, index, interactiveWhiteboard.steps.length)}
+          />
         ),
       }];
     }
@@ -334,7 +417,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         label: lang === 'el' ? 'Εργαστήριο' : 'Lab',
         title: lang === 'el' ? 'Διαδραστικό εργαστήριο' : 'Interactive lab',
         content: <InteractiveLabViewer key={msg.id} rawJson={study.labJson} currentTheme={currentTheme} lang={lang} isActive={studyPanelVisible && selectedStudyId === msg.id} onRetry={() => {
-          if (previousUser) onSendMessage?.(previousUser.text, previousUser.attachments);
+          if (previousUser) onSendMessage?.(getUserPrompt(previousUser), previousUser.attachments, undefined, previousUser.internalPrompt ? previousUser.text : undefined);
         }} />,
       }];
     }
@@ -352,7 +435,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     id: 'chemistry-workspace',
     label: lang === 'el' ? 'Χημεία' : 'Chemistry',
     title: lang === 'el' ? 'Χημεία · Περιοδικός πίνακας' : 'Chemistry · Periodic table',
-    content: <ChemistryWorkspace currentTheme={currentTheme} lang={lang} onExplainReaction={(prompt) => onSendMessage?.(prompt)} />,
+    content: <ChemistryWorkspace currentTheme={currentTheme} lang={lang} onExplainReaction={(prompt, displayText) => onSendMessage?.(prompt, undefined, undefined, displayText)} />,
   }] : [];
   const visibleGeneratedItems = generatedStudyItems.filter((item) => !dismissedStudyIds.has(item.id));
   const latestWhiteboard = visibleGeneratedItems.filter((item) =>
@@ -459,6 +542,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [studyWindow, studyHost]);
 
   useEffect(() => {
+    if (!studyExpanded) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setStudyExpanded(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [studyExpanded]);
+
+  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isGenerating]);
 
@@ -473,7 +565,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const question = studyQuestion.trim();
     if (!question || !onSendMessage) return;
     const currentStudy = studyItems.find((item) => item.id === selectedStudyId);
-    onSendMessage(`Σχετικά με το «${currentStudy?.title || 'εργαλείο μελέτης'}»: ${question}`);
+    const activeStep = activeWhiteboardContext?.id === currentStudy?.id ? activeWhiteboardContext : null;
+    const context = activeStep
+      ? lang === 'el'
+        ? `Σχετικά με τον διαδραστικό πίνακα «${activeStep.title}», στο βήμα ${activeStep.stepIndex + 1} από ${activeStep.totalSteps}.\nΚείμενο πίνακα: ${activeStep.board}\nΕξήγηση βήματος: ${activeStep.speech}\n`
+        : `About the interactive board "${activeStep.title}", step ${activeStep.stepIndex + 1} of ${activeStep.totalSteps}.\nBoard text: ${activeStep.board}\nStep explanation: ${activeStep.speech}\n`
+      : lang === 'el'
+        ? `Σχετικά με το «${currentStudy?.title || 'εργαλείο μελέτης'}». Συνέχισε με βάση το προηγούμενο ιστορικό και το περιεχόμενο του εργαλείου.\n`
+        : `About "${currentStudy?.title || 'the study tool'}". Continue using the prior conversation and tool content.\n`;
+    onSendMessage(`${context}${question}`, undefined, activeStep ? 'whiteboard' : undefined);
     setStudyQuestion('');
   };
 
@@ -637,11 +737,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           const isUser = msg.role === 'user';
           const parsed = parsedMessages.get(msg.id);
           const quizData = !isUser && parsed ? parsed.quizData : { cleanedText: msg.text, quiz: null };
-          const studyData = !isUser && parsed ? parsed.studyData : { cleanedText: msg.text, deck: null, session: null, fillQuiz: null, exam: null, conceptMap: null, lab: null, labJson: null, mermaidCode: null, whiteboard: null };
+          const studyData = !isUser && parsed ? parsed.studyData : { cleanedText: msg.text, deck: null, session: null, fillQuiz: null, exam: null, conceptMap: null, lab: null, labJson: null, mermaidCode: null, whiteboard: null, interactiveWhiteboard: null };
           const previousUser = !isUser
             ? messages.slice(0, messages.findIndex((message) => message.id === msg.id)).reverse().find((message) => message.role === 'user')
             : undefined;
-          const requestedLab = Boolean(previousUser && isInteractiveLabRequest(previousUser.text));
+          const requestedLab = Boolean(previousUser && isInteractiveLabRequest(getUserPrompt(previousUser)));
           const requestedLabWithoutData = requestedLab && !studyData.labJson;
           const requestedLabText = msg.text
             .replace(/```(?:lab|json|flashcards|flashcard|quiz|socratic|fillblanks|exam|conceptmap|concept-map|map|whiteboard)\s*[\s\S]*?```/gi, '')
@@ -660,7 +760,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               : requestedLabText
             : quizData.quiz ? '' : studyData.cleanedText.replaceAll(CHEMISTRY_REACTION_REQUEST_MARKER, '').trim();
           const quiz = requestedLab ? null : quizData.quiz;
-          const { session, fillQuiz, exam, conceptMap, lab, labJson, mermaidCode, whiteboard } = studyData;
+          const { session, fillQuiz, exam, conceptMap, lab, labJson, mermaidCode, whiteboard, interactiveWhiteboard } = studyData;
           const deck = requestedLab ? null : studyData.deck;
           const thinkingMatch = !isUser ? cleanedText.match(/<thinking>([\s\S]*?)<\/thinking>/i) : null;
           const visibleText = thinkingMatch ? cleanedText.replace(thinkingMatch[0], '').trim() : cleanedText;
@@ -710,9 +810,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   </span>
                   <span>&bull;</span>
                   <span>{msg.timestamp}</span>
-                  {!isUser && msg.apiKeyFingerprint && (
-                    <span className="text-[10px] text-emerald-400/70" title="Gemini API key fingerprint">
-                      &bull; {msg.modelUsed || selectedModel} &bull; API {msg.apiKeyFingerprint}
+                  {!isUser && (msg.apiKeyFingerprint || msg.modelUsed) && (
+                    <span className="text-[10px] text-emerald-400/70" title={msg.apiKeyFingerprint ? 'Gemini API key fingerprint' : 'AI model'}>
+                      &bull; {msg.modelUsed || selectedModel}{msg.apiKeyFingerprint && <> &bull; API {msg.apiKeyFingerprint}</>}
                     </span>
                   )}
                 </div>
@@ -799,7 +899,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   {/* Exactly one response renderer: structured data never falls through to Markdown. */}
                   {isUser ? (
                     <div className="whitespace-pre-wrap font-mono leading-relaxed text-amber-100">{msg.text}</div>
-                  ) : quiz || deck || session || conceptMap || fillQuiz || exam || lab || labJson || mermaidCode || whiteboard ? (
+                  ) : quiz || deck || session || conceptMap || fillQuiz || exam || lab || labJson || mermaidCode || whiteboard || interactiveWhiteboard ? (
                     <div className="rounded-lg border border-amber-500/20 bg-black/20 px-3 py-2 text-xs text-amber-200/80">
                       {lang === 'el' ? 'Το διαδραστικό εργαλείο είναι ανοιχτό στο πλαϊνό πάνελ.' : 'Interactive study tool is open in the side panel.'}
                     </div>
@@ -825,7 +925,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                 .reverse()
                                 .find((m) => m.role === 'user');
                               if (prevUserMsg) {
-                                onSendMessage(prevUserMsg.text, prevUserMsg.attachments);
+                                onSendMessage(getUserPrompt(prevUserMsg), prevUserMsg.attachments, undefined, prevUserMsg.internalPrompt ? prevUserMsg.text : undefined);
                               } else {
                                 onSendMessage('Επανάληψη ερωτήματος');
                               }
@@ -873,6 +973,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       </div>
                     </div>
                   )}
+                  {!isUser && typeof msg.responseDurationMs === 'number' && Number.isFinite(msg.responseDurationMs) && (
+                    <p className="mt-3 text-[11px] opacity-60">{formatResponseDuration(msg.responseDurationMs, lang)}</p>
+                  )}
                 </div>
 
                 <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-white/10 bg-black/75 p-1 opacity-100 shadow-lg backdrop-blur transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
@@ -900,7 +1003,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   >
                     {copiedId === msg.id ? 'Copied' : 'Copy'}
                   </button>
-                  {isUser && onEditMessage && (
+                  {isUser && !msg.internalPrompt && onEditMessage && (
                     <button
                       type="button"
                       onClick={() => { setEditingMessageId(msg.id); setEditingText(msg.text); }}
@@ -956,9 +1059,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </div>
             <span className="font-semibold text-amber-200">
               {lang === 'el'
-                ? `Αναμονή απάντησης AI · χρόνος: ${elapsedMinutes}:${elapsedSeconds} (δεν παρέχεται πραγματικό ποσοστό)`
-                : `Waiting for AI response · elapsed: ${elapsedMinutes}:${elapsedSeconds} (live percentage unavailable)`}
+                ? `Σκέφτεται... ${elapsedSeconds} δευτ.`
+                : `Thinking... ${elapsedSeconds}s`}
             </span>
+            {estimatedResponseSeconds !== null && (
+              <span className="ml-auto text-[10px] text-slate-400 opacity-70">
+                {lang === 'el'
+                  ? `≈ ${new Intl.NumberFormat('el-GR', { maximumFractionDigits: 0 }).format(estimatedResponseSeconds)} δευτ.`
+                  : `≈ ${new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(estimatedResponseSeconds)}s`}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -993,13 +1103,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           }}
           onPointerUp={() => setIsResizingColumns(false)}
           onPointerCancel={() => setIsResizingColumns(false)}
-          className={`${studyPanelOpen && !isMobileLayout ? 'hidden lg:flex' : 'hidden'} group z-20 w-3 shrink-0 cursor-col-resize touch-none items-center justify-center outline-none transition-colors hover:bg-cyan-400/10 focus-visible:bg-cyan-400/15 lg:col-start-2 lg:row-start-1`}
+          className={`${studyPanelOpen && !studyExpanded && !isMobileLayout ? 'hidden lg:flex' : 'hidden'} group z-20 w-3 shrink-0 cursor-col-resize touch-none items-center justify-center outline-none transition-colors hover:bg-cyan-400/10 focus-visible:bg-cyan-400/15 lg:col-start-2 lg:row-start-1`}
         >
           <span className="flex h-12 w-2 flex-col items-center justify-center gap-1 rounded-full border border-white/10 bg-slate-800 text-[8px] leading-none text-slate-400 shadow-lg transition group-hover:border-cyan-300/50 group-hover:text-cyan-200">
             <span>‹</span><span>›</span>
           </span>
         </div>
-        <aside ref={studyPanelRef} aria-hidden={!studyPanelOpen} className={`${studyPanelOpen ? 'flex' : 'hidden'} min-h-0 min-w-0 w-full shrink-0 flex-col border-t ${currentTheme.classes.borderPrimary} ${currentTheme.classes.bgPanel} transition-[width,opacity] duration-200 ease-out ${isMobileLayout ? 'mt-4 min-h-[100dvh] scroll-mt-24' : 'max-lg:mt-4 max-lg:min-h-[100dvh] max-lg:scroll-mt-24 lg:col-start-3 lg:row-start-1 lg:h-full lg:border-l lg:border-t-0'}`}>
+        <aside ref={studyPanelRef} role={studyExpanded ? 'dialog' : undefined} aria-hidden={!studyPanelOpen} aria-modal={studyExpanded || undefined} className={`${studyPanelOpen ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-col ${currentTheme.classes.borderPrimary} ${studyExpanded ? currentTheme.classes.bgRoot : currentTheme.classes.bgPanel} transition-[width,opacity] duration-200 ease-out ${studyExpanded ? 'fixed inset-0 z-[60] h-[100dvh] w-screen overflow-hidden border-0' : `w-full shrink-0 border-t ${isMobileLayout ? 'mt-4 min-h-[100dvh] scroll-mt-24' : 'max-lg:mt-4 max-lg:min-h-[100dvh] max-lg:scroll-mt-24 lg:col-start-3 lg:row-start-1 lg:h-full lg:border-l lg:border-t-0'}`}`}>
           <div className="shrink-0 border-b border-white/10">
             <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
               <div className="min-w-0">
@@ -1014,6 +1124,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (studyWindow) returnStudyToChat();
+                    setStudyExpanded((expanded) => !expanded);
+                  }}
+                  aria-pressed={studyExpanded}
+                  className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/30 px-2 py-1.5 text-[10px] text-cyan-200 hover:border-cyan-300 hover:bg-cyan-400/10"
+                  title={studyExpanded ? (lang === 'el' ? 'Επαναφορά διαχωρισμένης προβολής' : 'Restore split view') : (lang === 'el' ? 'Μεγέθυνση χώρου μελέτης' : 'Expand study space')}
+                >
+                  {studyExpanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+                  {studyExpanded ? (lang === 'el' ? 'Επαναφορά' : 'Restore') : (lang === 'el' ? 'Μεγέθυνση' : 'Expand')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     setChemistryWorkspaceOpen(true);
                     setSelectedStudyId('chemistry-workspace');
                     setStudyPanelVisible(true);
@@ -1025,7 +1148,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 <button type="button" onClick={openStudyWindow} className="hidden rounded-lg border border-white/10 px-2 py-1.5 text-[10px] text-slate-300 hover:border-emerald-400 hover:text-emerald-200 lg:inline-flex">
                   {lang === 'el' ? '↗ Νέο παράθυρο' : '↗ Pop out'}
                 </button>
-                <button type="button" onClick={() => { if (studyWindow) returnStudyToChat(); setStudyPanelVisible(false); }} aria-label={lang === 'el' ? 'Κλείσιμο χώρου μελέτης' : 'Close study space'} title={lang === 'el' ? 'Κλείσιμο' : 'Close'} className="rounded-lg border border-white/10 px-2 py-1 text-sm text-slate-300 hover:border-rose-400 hover:text-rose-200">
+                <button type="button" onClick={() => { if (studyWindow) returnStudyToChat(); setStudyExpanded(false); setStudyPanelVisible(false); }} aria-label={lang === 'el' ? 'Κλείσιμο χώρου μελέτης' : 'Close study space'} title={lang === 'el' ? 'Κλείσιμο' : 'Close'} className="rounded-lg border border-white/10 px-2 py-1 text-sm text-slate-300 hover:border-rose-400 hover:text-rose-200">
                   ×
                 </button>
               </div>

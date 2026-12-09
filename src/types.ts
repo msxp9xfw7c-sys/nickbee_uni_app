@@ -28,6 +28,7 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'model' | 'system';
   text: string;
+  internalPrompt?: string;
   attachment?: MultimodalAttachment;
   attachments?: MultimodalAttachment[];
   quizData?: QuizData;
@@ -35,7 +36,10 @@ export interface ChatMessage {
   groundingSources?: { title: string; url: string }[];
   modelUsed?: string;
   apiKeyFingerprint?: string;
+  responseDurationMs?: number;
   isStreaming?: boolean;
+  requestMode?: StudyMode | 'interactive_board';
+  requestModel?: string;
 }
 
 export interface VaultFile {

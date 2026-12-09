@@ -7,6 +7,7 @@ import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH, ensureKeyAndVault } from './server/fernet';
 import { addGeminiKey, executeChatTurn, getGeminiConfig, getGeminiKeyInfo, removeGeminiKey, renameGeminiKey, revealGeminiKey, selectGeminiApi, updateGeminiKeyModel, type StudyMode } from './server/gemini';
+import { executeOllamaTurn, OLLAMA_MODEL_ID } from './server/ollama';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -16,8 +17,9 @@ let usageResetAt = getNextLocalDay();
 let providerRetryUntil = 0;
 type ChatJob = {
   createdAt: number;
+  completedAt?: number;
   status: 'pending' | 'completed' | 'failed';
-  result?: Awaited<ReturnType<typeof executeChatTurn>>;
+  result?: Awaited<ReturnType<typeof executeChatTurn>> | Awaited<ReturnType<typeof executeOllamaTurn>>;
   error?: string;
 };
 const chatJobs = new Map<string, ChatJob>();
@@ -54,6 +56,31 @@ function getProviderUsage() {
 function registerGoogleRequest() {
   getProviderUsage();
   googleRequestsToday += 1;
+}
+
+async function executeSelectedChatTurn({
+  messages,
+  model,
+  useSearchGrounding,
+  systemInstruction,
+  apiIndex,
+  apiKeyId,
+  mode,
+}: {
+  messages: Parameters<typeof executeChatTurn>[0]['messages'];
+  model: string;
+  useSearchGrounding: boolean;
+  systemInstruction?: string;
+  apiIndex?: number;
+  apiKeyId?: string | null;
+  mode?: StudyMode;
+}) {
+  if (model === OLLAMA_MODEL_ID) {
+    return executeOllamaTurn({ messages, model, useSearchGrounding, systemInstruction, mode });
+  }
+
+  registerGoogleRequest();
+  return executeChatTurn({ messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId, mode });
 }
 
 function removeExpiredChatJobs() {
@@ -295,8 +322,7 @@ app.post('/api/chat/jobs', (req, res) => {
 
   void (async () => {
     try {
-      registerGoogleRequest();
-      const result = await executeChatTurn({
+      const result = await executeSelectedChatTurn({
         messages,
         model: model || getGeminiConfig().model,
         useSearchGrounding: Boolean(useSearchGrounding),
@@ -307,6 +333,7 @@ app.post('/api/chat/jobs', (req, res) => {
       });
       if (result.keySwitched) resetProviderUsage();
       job.result = result;
+      job.completedAt = Date.now();
       job.status = 'completed';
     } catch (error: unknown) {
       console.error('Chat job execution error:', error);
@@ -314,6 +341,7 @@ app.post('/api/chat/jobs', (req, res) => {
       job.error = errorMessage.startsWith('Όλα τα Google API keys απέτυχαν')
         ? 'Όλα τα API keys δοκιμάστηκαν και είναι προσωρινά μη διαθέσιμα λόγω ορίου ή φόρτου. Δοκίμασε ξανά σε λίγο.'
         : errorMessage;
+      job.completedAt = Date.now();
       job.status = 'failed';
     }
   })();
@@ -326,7 +354,12 @@ app.get('/api/chat/jobs/:jobId', (req, res) => {
   const job = chatJobs.get(req.params.jobId);
   if (!job) return res.status(404).json({ error: 'Η ανάλυση δεν βρέθηκε ή έχει λήξει.' });
 
-  res.json({ status: job.status, ...(job.result ? { result: job.result } : {}), ...(job.error ? { error: job.error } : {}) });
+  res.json({
+    status: job.status,
+    durationMs: (job.completedAt || Date.now()) - job.createdAt,
+    ...(job.result ? { result: job.result } : {}),
+    ...(job.error ? { error: job.error } : {}),
+  });
 });
 
 app.post('/api/chat', async (req, res) => {
@@ -337,8 +370,7 @@ app.post('/api/chat', async (req, res) => {
       return res.status(400).json({ error: 'Messages array is required' });
     }
 
-    registerGoogleRequest();
-    const result = await executeChatTurn({
+    const result = await executeSelectedChatTurn({
       messages,
       model: model || getGeminiConfig().model,
       useSearchGrounding: Boolean(useSearchGrounding),

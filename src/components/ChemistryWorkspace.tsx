@@ -7,7 +7,7 @@ import { OrganicChemistryWorkspace } from './OrganicChemistryWorkspace';
 interface ChemistryWorkspaceProps {
   currentTheme: AppTheme;
   lang: 'el' | 'en';
-  onExplainReaction: (prompt: string) => void;
+  onExplainReaction: (prompt: string, displayText?: string) => void;
 }
 
 interface Reactant {
@@ -265,13 +265,13 @@ export const ChemistryWorkspace: React.FC<ChemistryWorkspaceProps> = ({ currentT
   const requestExplanation = (selectedReactants: Reactant[]) => {
     if (selectedReactants.length < 2) return;
     const mixture = selectedReactants.map((item) => formulaWithChargeText(item.formula, item.netCharge)).join(' + ');
-    onExplainReaction(
+    const internalPayload =
       `${CHEMISTRY_REACTION_REQUEST_MARKER}\nΑυτό είναι αίτημα αποκλειστικά για θεωρητική πρόβλεψη χημικής αντίδρασης και Interactive Lab, όχι για quiz ή κάρτες. Μην επαναλάβεις τον δείκτη στο κείμενο της απάντησης. Εξέτασε πρώτα αν τα αντιδρώντα ${mixture} μπορούν να δώσουν προϊόντα μέσω οξειδοαναγωγής, οξεοβασικής αντίδρασης, καταβύθισης ή αποσύνθεσης· οι εκθέτες +/− δηλώνουν το συνολικό φορτίο κάθε είδους. Μην απορρίπτεις τον συνδυασμό μόνο επειδή ένα είδος είναι ασυνήθιστο, ασταθές ή απαιτεί ειδικές συνθήκες: αν υπάρχει χημικά εύλογη θεωρητική οδός, παρουσίασε την αντίδραση ως υπό όρους και δήλωσε καθαρά τις αναγκαίες παραδοχές/συνθήκες. Αν ο τύπος ή το φορτίο είναι αμφίβολο, εξήγησε συγκεκριμένα την αμφιβολία και εξέτασε εύλογη ερμηνεία του είδους αντί να καταλήξεις αυτόματα σε «καμία αντίδραση». Μην ισχυρίζεσαι βεβαιότητα όταν δεν υπάρχει. Ισοστάθμισε και έλεγξε όλα τα άτομα και το συνολικό φορτίο. Μόνο αν δεν υπάρχει καμία χημικά εύλογη και ισοσταθμίσιμη θεωρητική οδός, εξήγησε γιατί δεν προβλέπεται αντίδραση. Έπειτα δείξε την καλύτερα τεκμηριωμένη πρόβλεψη σε διαδραστικό ψηφιακό μοντέλο, χωρίς να επινοήσεις άτομα ή δεσμούς. Μην απαντήσεις μόνο με γενική περιγραφή. ` +
       `Επέστρεψε μόνο ένα έγκυρο block \`\`\`lab με JSON αντικείμενο στη ρίζα (όχι μέσα σε πεδίο spec), scene:"reaction", title, description, equation, particles:[], species και steps. Το equation να είναι ισοσταθμισμένη αντίδραση και να περιλαμβάνει τους όρους συνθηκών/παραδοχών στην περιγραφή όταν χρειάζεται. Στο species να υπάρχουν όλα τα αντιδρώντα και τα προϊόντα με formula (μαζί με το φορτίο για ιόντα), name και role ("reactant" ή "product"), και όπου υπάρχουν τεκμηριωμένες δομές, structure:{atoms:[{element,x,y}],bonds:[{from,to,order}]}. Τα x,y είναι 0–100 και τα from/to δείκτες atoms· order 1, 2 ή 3. ` +
       `Δώσε 5–8 βήματα στα ελληνικά με title, explanation, focus και molecularChanges. Σε κάθε molecularChanges χρησιμοποίησε action ("break", "form" ή "transfer"), fromSpecies, προαιρετικό toSpecies, element και, όταν είναι γνωστά από τα structures, fromBond:[i,j] ή toBond:[i,j]. Αυτά οδηγούν τις κινούμενες επισημάνσεις των δεσμών και τη μεταφορά ατόμων. Το focus να αναφέρει ακριβώς τους τύπους ή τα ονόματα των ειδών που πρέπει να φωτιστούν σε αυτό το βήμα. ` +
       `Η περιοχή Ψηφιακό μοντέλο πρέπει να δείχνει μόνο τα μοριακά σχήματα· η συνολική αντίδραση υπάρχει χωριστά ως μικρή λεζάντα. Μην επινοήσεις προϊόντα, ατομικές συνδέσεις ή στάδια. Αν δεν υπάρχει μοναδική αξιόπιστη πρόβλεψη χωρίς πρόσθετες συνθήκες, εξήγησε το καθαρά στο description και μην παρουσιάσεις εικασία ως βέβαιο προϊόν. ` +
-      `Αυτό είναι αποκλειστικά θεωρητική εξήγηση, όχι πείραμα: μην αναφέρεις ποσότητες, αναλογίες, πρακτικά βήματα ανάμειξης ή οδηγίες παρασκευής, ιδίως για τοξικά/οξειδωτικά αντιδραστήρια.`
-    );
+      `Αυτό είναι αποκλειστικά θεωρητική εξήγηση, όχι πείραμα: μην αναφέρεις ποσότητες, αναλογίες, πρακτικά βήματα ανάμειξης ή οδηγίες παρασκευής, ιδίως για τοξικά/οξειδωτικά αντιδραστήρια.`;
+    onExplainReaction(internalPayload, lang === 'el' ? `Πρόβλεψη αντίδρασης: ${mixture}` : `Reaction prediction: ${mixture}`);
   };
 
   const elementButton = (element: PeriodicElement) => {
@@ -284,10 +284,10 @@ export const ChemistryWorkspace: React.FC<ChemistryWorkspaceProps> = ({ currentT
         onClick={() => toggleElement(element.symbol)}
         aria-pressed={isSelected}
         title={`${element.atomicNumber} · ${element.name} · ${categoryLabels[category][lang]}`}
-        className={`group relative flex aspect-square min-w-0 flex-col items-center justify-center rounded-lg border p-0.5 transition duration-150 hover:z-10 hover:scale-110 hover:brightness-125 ${categoryStyles[category]} ${isSelected ? 'z-10 scale-105 ring-2 ring-white/80' : ''}`}
+        className={`group relative flex aspect-square min-w-0 flex-col items-center justify-center gap-0 rounded-lg border p-0.5 text-center transition duration-150 hover:z-10 hover:scale-110 hover:brightness-125 ${categoryStyles[category]} ${isSelected ? 'z-10 scale-105 ring-2 ring-white/80' : ''}`}
       >
-        <span className="absolute left-1 top-0.5 text-[clamp(8px,1.3cqw,10px)] font-medium opacity-70">{element.atomicNumber}</span>
-        <span className="text-[clamp(12px,2.4cqw,17px)] font-black">{element.symbol}</span>
+        <span className="text-[8px] leading-none font-medium opacity-70">{element.atomicNumber}</span>
+        <span className="text-[clamp(12px,2.4cqw,17px)] leading-tight font-black">{element.symbol}</span>
         <span className="hidden truncate text-[8px] opacity-70 2xl:block">{element.name}</span>
       </button>
     );
@@ -324,8 +324,8 @@ export const ChemistryWorkspace: React.FC<ChemistryWorkspaceProps> = ({ currentT
             {filteredElements.map(elementButton)}
           </div>
         ) : (
-          <div className="min-w-0 w-full overflow-x-auto pb-1">
-            <div className="@container min-w-[42rem] lg:min-w-full">
+          <div className="min-w-0 w-full overflow-x-auto overscroll-x-contain pb-1">
+            <div className="@container w-full min-w-[42rem]">
             <div className="grid grid-cols-18 gap-0.5">
               {Array.from({ length: 7 }, (_, rowIndex) => Array.from({ length: 18 }, (_, groupIndex) => {
                 const element = byPosition.get(`${rowIndex + 1}-${groupIndex + 1}`);

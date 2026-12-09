@@ -13,6 +13,17 @@ npm run dev
 
 The app can use the existing `GEMINI_API_KEY` / comma-separated `GEMINI_API_KEYS`, or encrypted API keys managed in the app. Configure values as environment variables in your local shell or deployment dashboard—never commit credentials or paste them into source code.
 
+## Local Ollama
+
+Install and start Ollama on the same machine as the app server, then download the model:
+
+```sh
+ollama pull gemma3:4b
+ollama serve
+```
+
+In the chat model selector choose **Τοπικό Ollama · gemma3:4b**. The server calls Ollama's non-streaming chat API at `http://localhost:11434`; set `OLLAMA_BASE_URL` only if Ollama listens at another address. Gemini remains available and continues to use its existing API keys. Ollama does not provide Google Search grounding, so disable that option while using the local model.
+
 ## Render deployment
 
 Create a Render **Web Service** for this repository. The included `render.yaml` uses `npm install` as its build command and `npm start` to run the production server. Set the following in the Render service's **Environment** settings:
@@ -35,6 +46,10 @@ The server-side router uses these server-only variables. Keys `GEMINI_KEY_1` thr
 | `GEMINI_KEY_8` | Second fallback |
 
 Add credentials through Render's dashboard; do not include their values in `render.yaml` or commit a local `.env` file. The repository already ignores `.env*`. For local testing, set the same variable names in a local `.env`. Rate-limited, exhausted, or unreachable role keys are skipped for that request, then fallback keys 7 and 8 and the app's existing configured/stored key pool are tried. The request keeps the existing conversation history, removes empty turns, and ensures Gemini contents end on a user turn. Gemini requests omit temperature, top-p, and top-k settings.
+
+### Interactive step-by-step board
+
+Use **Πίνακας Βήμα-Βήμα** beside the study-mode selector to activate the structured board and open its study panel; no manual mode change is needed. Ask a question in the chat or use the panel's follow-up field. Gemini and local Ollama use the same validated JSON format. The board animates its writing, can speak with a Greek browser voice when available, and includes pause, replay, mute, step navigation, emphasis, simplification, notes, and optional concept diagrams. Raw math and common chemical formulas are formatted in chat, board, and quiz content. Response-time estimates appear only after five sufficiently consistent local measurements for the same selected model, mode, and request-size band.
 
 The whiteboard output uses a strict `whiteboard` JSON code block with color-coded `kind` values (`idea`, `formula`, `step`, `warning`, `result`). The UI validates step and diagram data before rendering; it never injects model-provided raw SVG. Students can ask a question or submit their own continuation at the selected step, and the reply is inserted into the local board as a follow-up step while the full exchange remains in chat history.
 

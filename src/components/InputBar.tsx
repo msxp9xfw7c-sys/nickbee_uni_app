@@ -31,6 +31,8 @@ interface InputBarProps {
   setUseSearchGrounding: (v: boolean) => void;
   studyMode: StudyMode;
   onStudyModeChange: (mode: StudyMode) => void;
+  interactiveBoardEnabled: boolean;
+  onInteractiveBoardChange: (enabled: boolean) => void;
   lang: 'el' | 'en';
   currentTheme: AppTheme;
   chatScale: number;
@@ -73,6 +75,8 @@ export const InputBar: React.FC<InputBarProps> = ({
   setUseSearchGrounding,
   studyMode,
   onStudyModeChange,
+  interactiveBoardEnabled,
+  onInteractiveBoardChange,
   lang,
   currentTheme,
   chatScale,
@@ -256,6 +260,20 @@ export const InputBar: React.FC<InputBarProps> = ({
               <option key={mode} value={mode}>{lang === 'el' ? STUDY_MODE_LABELS[mode].el : STUDY_MODE_LABELS[mode].en}</option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={() => {
+              const enabled = !interactiveBoardEnabled;
+              onInteractiveBoardChange(enabled);
+              onStudyModeChange(enabled ? 'whiteboard' : studyMode === 'whiteboard' ? 'general' : studyMode);
+            }}
+            aria-pressed={interactiveBoardEnabled}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] transition ${interactiveBoardEnabled ? 'border-cyan-300/50 bg-cyan-300/10 text-cyan-100' : 'border-white/10 text-slate-300 hover:border-cyan-300/40 hover:text-cyan-100'}`}
+            title={lang === 'el' ? 'Δομημένος πίνακας με εκφώνηση και αυτόματη αναπαραγωγή' : 'Structured board with spoken explanation and automatic playback'}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            {lang === 'el' ? 'Πίνακας Βήμα-Βήμα' : 'Step-by-step board'}
+          </button>
           <button type="button" onClick={() => setNotesOpen((open) => !open)} className="ml-auto inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1.5 text-[11px] text-slate-300 hover:border-amber-400/50 hover:text-amber-100" aria-expanded={notesOpen}>
             <NotesIcon className="h-3.5 w-3.5" />{lang === 'el' ? 'Σημειώσεις' : 'Notes'}
           </button>

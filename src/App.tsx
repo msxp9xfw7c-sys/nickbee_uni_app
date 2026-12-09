@@ -18,8 +18,9 @@ import {
   AppTheme,
   StudyMode,
 } from './types';
-import { APP_THEMES, DEFAULT_THEME_SETTINGS } from './lib/themes';
+import { APP_THEMES, AVAILABLE_MODELS, DEFAULT_THEME_SETTINGS } from './lib/themes';
 import { AlertCircle, Check, Laptop, Smartphone } from 'lucide-react';
+import { recordResponseTime } from './utils/responseTimeEstimator';
 
 interface ConversationTab {
   id: string;
@@ -34,7 +35,10 @@ interface ChatResponse {
   groundingSources?: ChatMessage['groundingSources'];
   modelUsed?: string;
   apiKeyFingerprint?: string;
+  durationMs?: number;
 }
+
+const INTERACTIVE_WHITEBOARD_INSTRUCTION = `Απάντησε αποκλειστικά με έγκυρο JSON, χωρίς Markdown fences ή άλλο κείμενο, ακριβώς στη μορφή {"title":"...","steps":[{"board":"...","speech":"...","note":"...","emphasis":["..."],"simplifications":[{"from":"...","to":"..."}],"diagram":{"nodes":[{"id":"...","label":"...","level":0}],"links":[{"from":"...","to":"...","label":"..."}]}}]}. Παρήγαγε 4 έως 6 διαδοχικά διδακτικά βήματα. Τα board, speech και note είναι υποχρεωτικά strings, το emphasis και simplifications είναι προαιρετικοί πίνακες, και το diagram είναι προαιρετικό. Το board περιέχει σύντομη γραφή για τον πίνακα, με έγκυρο LaTeX μέσα σε $...$ ή $$...$$ για τύπους, εκθέτες, κλάσματα και σύμβολα. Χρησιμοποίησε **έντονα** για βασικά σημεία και ~~διαγραφή~~ μόνο για όρους που απλοποιούνται. Βάλε 1–3 βασικούς όρους στο emphasis όταν χρειάζεται, και simplifications με τα αρχικά και απλοποιημένα μέλη όταν γίνεται πράξη απλοποίησης. Για θεωρία, Ιστορία ή παράδοση, χρησιμοποίησε diagram με 2–8 κόμβους, σαφή id, label, level από 0 έως 3 και links μόνο μεταξύ υπαρκτών κόμβων. Το speech είναι φυσική προφορική εξήγηση στα ελληνικά, ολογράφως, χωρίς σύμβολα ή τύπους που εκφωνούνται άσχημα. Το note είναι σύντομη υπενθύμιση ή παγίδα εξετάσεων ή κενό string. Χρησιμοποίησε καθιερωμένη ελληνική ορολογία όπου ταιριάζει (ημίτονο, συνημίτονο, εφαπτομένη, διακρίνουσα, ρίζες) και σωστούς χημικούς δείκτες/φορτία. Μην επινοείς δεδομένα.`;
 
 async function requestChat(payload: Record<string, unknown>): Promise<ChatResponse> {
   const createResponse = await fetch('/api/chat/jobs', {
@@ -54,9 +58,10 @@ async function requestChat(payload: Record<string, unknown>): Promise<ChatRespon
       status?: 'pending' | 'completed' | 'failed';
       result?: ChatResponse;
       error?: string;
+      durationMs?: number;
     };
     if (!response.ok) throw new Error(job.error || 'Δεν ήταν δυνατή η ανάκτηση της προόδου της ανάλυσης.');
-    if (job.status === 'completed' && job.result) return job.result;
+    if (job.status === 'completed' && job.result) return { ...job.result, durationMs: job.durationMs };
     if (job.status === 'failed') throw new Error(job.error || 'Chat request failed');
   }
 }
@@ -80,6 +85,7 @@ export default function App() {
   const [activeView, setActiveView] = useState<'studio'>('studio');
   const [useSearchGrounding, setUseSearchGrounding] = useState(false);
   const [lang, setLang] = useState<'el' | 'en'>('el');
+  const [interactiveBoardEnabled, setInteractiveBoardEnabled] = useState(() => localStorage.getItem('nickbee-interactive-board') === 'true');
   const [studyMode, setStudyMode] = useState<StudyMode>(() => {
     const saved = localStorage.getItem('nickbee-study-mode');
     if (saved === 'exercise') return 'math_physics';
@@ -89,11 +95,10 @@ export default function App() {
       : 'general';
   });
 
-  // Selected Google Gemini model
+  // Selected AI model
   const [selectedModel, setSelectedModel] = useState<string>(() => {
     const saved = localStorage.getItem('nickbee_model');
-    const validModels = ['gemini-3.6-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'];
-    return saved === 'gemini-3.6-flash' && validModels.includes(saved) ? saved : 'gemini-3.6-flash';
+    return AVAILABLE_MODELS.some((model) => model.id === saved) ? saved! : 'gemini-3.6-flash';
   });
 
   // Themes and visual settings
@@ -224,7 +229,8 @@ export default function App() {
   const handleSendMessage = async (
     text: string,
     attachments?: MultimodalAttachment[] | MultimodalAttachment,
-    mode: StudyMode = studyMode
+    mode: StudyMode = studyMode,
+    displayTextOverride?: string
   ): Promise<string | undefined> => {
     const userMsgId = Math.random().toString();
     const requestTabId = activeTabId;
@@ -232,6 +238,12 @@ export default function App() {
     const requestMessages = requestTab.messages;
     const requestApiKeyId = requestTab.apiKeyId;
     const timestampStr = new Date().toLocaleTimeString();
+    const internalPayload = text;
+    const visibleText = displayTextOverride?.trim() || text;
+    const useInteractiveBoard = interactiveBoardEnabled && !displayTextOverride;
+    const requestMode: StudyMode | 'interactive_board' = useInteractiveBoard
+      ? 'interactive_board'
+      : displayTextOverride ? 'general' : mode;
 
     // Normalize attachments to array
     const attachmentsArray: MultimodalAttachment[] = Array.isArray(attachments)
@@ -245,16 +257,20 @@ export default function App() {
     const userMessage: ChatMessage = {
       id: userMsgId,
       role: 'user',
-      text,
+      text: visibleText,
+      requestMode,
+      requestModel: selectedModel,
+      ...(displayTextOverride ? { internalPrompt: internalPayload } : {}),
       attachment: primaryAttachment,
       attachments: attachmentsArray.length > 0 ? attachmentsArray : undefined,
       timestamp: timestampStr,
     };
 
     const newHistory = [...requestMessages, userMessage];
-    updateConversationTab(requestTabId, (tab) => ({ ...tab, messages: newHistory, title: tab.messages.length === 0 ? text.slice(0, 28) || 'Νέα συνομιλία' : tab.title }));
+    updateConversationTab(requestTabId, (tab) => ({ ...tab, messages: newHistory, title: tab.messages.length === 0 ? visibleText.slice(0, 28) || 'Νέα συνομιλία' : tab.title }));
     setGeneratingTabs((tabs) => new Set(tabs).add(requestTabId));
-    updateConversationTab(requestTabId, (tab) => ({ ...tab, requestStartedAt: Date.now() }));
+    const requestStartedAt = Date.now();
+    updateConversationTab(requestTabId, (tab) => ({ ...tab, requestStartedAt }));
 
     try {
       // Format messages for server endpoint, ignoring error notices from history
@@ -262,7 +278,7 @@ export default function App() {
         .filter((m) => !m.text.startsWith('⚠️ [Σφάλμα') && !m.text.startsWith('[Σφάλμα'))
         .map((m) => ({
           role: m.role,
-          text: m.text,
+          text: m.internalPrompt || m.text,
           attachment: m.attachment,
           attachments: m.attachments,
         }));
@@ -272,9 +288,12 @@ export default function App() {
         useSearchGrounding,
         model: selectedModel,
         apiKeyId: requestApiKeyId,
-        mode,
+        mode: useInteractiveBoard || displayTextOverride ? 'general' : mode,
+        ...(useInteractiveBoard ? { systemInstruction: INTERACTIVE_WHITEBOARD_INSTRUCTION } : {}),
       });
 
+      const responseDurationMs = Date.now() - requestStartedAt;
+      recordResponseTime(selectedModel, requestMode, internalPayload, attachmentsArray.length, responseDurationMs);
       const aiMessage: ChatMessage = {
         id: Math.random().toString(),
         role: 'model',
@@ -282,6 +301,7 @@ export default function App() {
         groundingSources: data.groundingSources,
         modelUsed: data.modelUsed,
         apiKeyFingerprint: data.apiKeyFingerprint,
+        responseDurationMs,
         timestamp: new Date().toLocaleTimeString(),
       };
 
@@ -315,22 +335,27 @@ export default function App() {
     const tab = conversationTabs.find((item) => item.id === requestTabId) || activeTab;
     const messageIndex = tab.messages.findIndex((message) => message.id === targetMessageId && message.role === 'user');
     if (messageIndex < 0) return;
-    const updatedUser = { ...tab.messages[messageIndex], text: text.trim(), timestamp: new Date().toLocaleTimeString() };
+    const requestMode: StudyMode | 'interactive_board' = interactiveBoardEnabled ? 'interactive_board' : studyMode;
+    const updatedUser = { ...tab.messages[messageIndex], text: text.trim(), internalPrompt: undefined, requestMode, requestModel: selectedModel, timestamp: new Date().toLocaleTimeString() };
     const historyWithoutOldAnswer = tab.messages.slice(0, messageIndex).concat(updatedUser);
     updateConversationTab(requestTabId, (current) => ({ ...current, messages: historyWithoutOldAnswer }));
     setEditText(null);
     setEditMessageId(null);
     setGeneratingTabs((tabs) => new Set(tabs).add(requestTabId));
-    updateConversationTab(requestTabId, (current) => ({ ...current, requestStartedAt: Date.now() }));
+    const requestStartedAt = Date.now();
+    updateConversationTab(requestTabId, (current) => ({ ...current, requestStartedAt }));
     try {
       const data = await requestChat({
-        messages: historyWithoutOldAnswer.map(({ role, text: messageText, attachment, attachments }) => ({ role, text: messageText, attachment, attachments })),
+        messages: historyWithoutOldAnswer.map(({ role, text: messageText, attachment, attachments, internalPrompt }) => ({ role, text: internalPrompt || messageText, attachment, attachments })),
         useSearchGrounding,
         model: selectedModel,
         apiKeyId: tab.apiKeyId,
-        mode: studyMode,
+        mode: interactiveBoardEnabled ? 'general' : studyMode,
+        ...(interactiveBoardEnabled ? { systemInstruction: INTERACTIVE_WHITEBOARD_INSTRUCTION } : {}),
       });
-      const replacement: ChatMessage = { id: Math.random().toString(), role: 'model', text: data.text || '', groundingSources: data.groundingSources, modelUsed: data.modelUsed, apiKeyFingerprint: data.apiKeyFingerprint, timestamp: new Date().toLocaleTimeString() };
+      const responseDurationMs = Date.now() - requestStartedAt;
+      recordResponseTime(selectedModel, requestMode, text, updatedUser.attachments?.length ?? 0, responseDurationMs);
+      const replacement: ChatMessage = { id: Math.random().toString(), role: 'model', text: data.text || '', groundingSources: data.groundingSources, modelUsed: data.modelUsed, apiKeyFingerprint: data.apiKeyFingerprint, responseDurationMs, timestamp: new Date().toLocaleTimeString() };
       updateConversationTab(requestTabId, (current) => ({ ...current, messages: [...historyWithoutOldAnswer, replacement] }));
     } catch (error: any) {
       updateConversationTab(requestTabId, (current) => ({ ...current, messages: [...historyWithoutOldAnswer, { id: Math.random().toString(), role: 'model', text: `⚠️ [Σφάλμα] ${error.message || 'Edit regeneration failed'}`, timestamp: new Date().toLocaleTimeString() }] }));
@@ -507,6 +532,7 @@ export default function App() {
               currentTheme={currentTheme}
               themeSettings={themeSettings}
               selectedModel={selectedModel}
+              interactiveBoardEnabled={interactiveBoardEnabled}
               chatScale={chatScale}
               onEditMessage={(messageId, text) => { void handleEditSubmit(text, messageId); }}
               onOpenUniversityHub={() => setUniversityHubOpen(true)}
@@ -533,6 +559,11 @@ export default function App() {
                   useSearchGrounding={useSearchGrounding}
                   setUseSearchGrounding={setUseSearchGrounding}
                   studyMode={studyMode}
+                  interactiveBoardEnabled={interactiveBoardEnabled}
+                  onInteractiveBoardChange={(enabled) => {
+                    setInteractiveBoardEnabled(enabled);
+                    localStorage.setItem('nickbee-interactive-board', String(enabled));
+                  }}
                   onStudyModeChange={(mode) => {
                     setStudyMode(mode);
                     localStorage.setItem('nickbee-study-mode', mode);

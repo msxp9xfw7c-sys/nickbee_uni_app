@@ -65,9 +65,10 @@ export const Header: React.FC<HeaderProps> = ({
   const currentModelObj =
     AVAILABLE_MODELS.find((m) => m.id === selectedModel) || AVAILABLE_MODELS[0];
   const installedModels = status?.google?.models || [];
-  const visibleModels = installedModels.length > 0
+  const visibleGoogleModels = installedModels.length > 0
     ? AVAILABLE_MODELS.filter((model) => installedModels.includes(model.id))
     : AVAILABLE_MODELS.filter((model) => model.id === 'gemini-3.6-flash');
+  const visibleLocalModels = AVAILABLE_MODELS.filter((model) => model.id.startsWith('ollama:'));
   const hasProviderRetry = countdownSeconds > 0;
 
   return (
@@ -146,13 +147,17 @@ export const Header: React.FC<HeaderProps> = ({
               <div
                 className={`absolute left-0 sm:right-0 sm:left-auto mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl shadow-2xl border ${currentTheme.classes.borderPrimary} ${currentTheme.classes.bgPanel} p-2 z-50 animate-fade-in font-mono`}
               >
-                <div className="text-[10px] font-bold text-slate-400 px-2 py-1 uppercase tracking-wider border-b border-white/10 mb-1 flex items-center justify-between">
-                  <span>{lang === 'el' ? 'Μοντέλο Google Gemini' : 'Google Gemini Model'}</span>
-                  <span className="text-amber-400">Google</span>
-                </div>
-
-                <div className="space-y-1">
-                  {visibleModels.map((model) => {
+                {[
+                  { label: lang === 'el' ? 'Μοντέλο Google Gemini' : 'Google Gemini Model', models: visibleGoogleModels, provider: 'Google' },
+                  { label: lang === 'el' ? 'Τοπικό Ollama' : 'Local Ollama', models: visibleLocalModels, provider: 'localhost:11434' },
+                ].map((group) => (
+                  <section key={group.provider}>
+                    <div className="text-[10px] font-bold text-slate-400 px-2 py-1 uppercase tracking-wider border-b border-white/10 mb-1 flex items-center justify-between">
+                      <span>{group.label}</span>
+                      <span className="text-amber-400">{group.provider}</span>
+                    </div>
+                    <div className="space-y-1 mb-2">
+                      {group.models.map((model) => {
                     const isSelected = selectedModel === model.id;
                     return (
                       <button
@@ -183,8 +188,10 @@ export const Header: React.FC<HeaderProps> = ({
                         {isSelected && <Check className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-1" />}
                       </button>
                     );
-                  })}
-                </div>
+                      })}
+                    </div>
+                  </section>
+                ))}
               </div>
             )}
           </div>

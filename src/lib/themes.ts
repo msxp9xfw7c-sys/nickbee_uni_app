@@ -190,6 +190,13 @@ export const AVAILABLE_MODELS: ModelOption[] = [
     descEn: 'Stronger model for complex analysis',
     isDefault: false,
   },
+  {
+    id: 'ollama:gemma3:4b',
+    name: 'Τοπικό Ollama · gemma3:4b',
+    badge: 'Ollama 4B',
+    descEl: 'Τοπικό μοντέλο μέσω Ollama στο http://localhost:11434',
+    descEn: 'Local model through Ollama at http://localhost:11434',
+  },
 ];
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
