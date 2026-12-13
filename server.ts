@@ -9,7 +9,7 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { createServer as createViteServer } from 'vite';
 import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH, ensureKeyAndVault } from './server/fernet';
 import { addGeminiKey, executeChatTurn, getGeminiConfig, getGeminiKeyInfo, removeGeminiKey, renameGeminiKey, revealGeminiKey, selectGeminiApi, updateGeminiKeyModel, type StudyMode } from './server/gemini';
-import { executeOllamaTurn, OLLAMA_MODEL_ID } from './server/ollama';
+import { executeOllamaTurn } from './server/ollama';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -85,11 +85,8 @@ async function executeSelectedChatTurn({
   mode?: StudyMode;
 }) {
   const selectedModel = model.trim().toLowerCase();
-  if (selectedModel === OLLAMA_MODEL_ID) {
-    return executeOllamaTurn({ messages, model: OLLAMA_MODEL_ID, useSearchGrounding, systemInstruction, mode });
-  }
   if (selectedModel.startsWith('ollama:')) {
-    throw new Error(`Το τοπικό μοντέλο "${model}" δεν υποστηρίζεται. Επίλεξε ${OLLAMA_MODEL_ID}.`);
+    return executeOllamaTurn({ messages, model: selectedModel, useSearchGrounding, systemInstruction, mode });
   }
 
   registerGoogleRequest();

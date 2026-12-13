@@ -20,7 +20,6 @@ const VOICES = {
   nestoras: 'el-GR-NestorasNeural',
   athina: 'el-GR-AthinaNeural',
 } as const;
-let edgeTtsDisabledUntil = 0;
 const emphasisStyles = [
   'font-bold text-yellow-100 underline decoration-yellow-300 decoration-2 underline-offset-4',
   'font-bold text-cyan-100 underline decoration-cyan-300 decoration-2 underline-offset-4',
@@ -63,24 +62,11 @@ function cleanBoardText(text: string): string {
       .replace(/\\\\+n(?=\s|[Α-Ωα-ωA-Za-z])/g, '\n');
     const removableLabel = /^(?:#{1,6}\s*)?(?:ΘΕΜΑ\s*[1-4]|Κεντρική\s+ιδέα|Τύπος\s*\/\s*Κανόνας|Αιτιολόγηση\s+βημάτων)\s*[:：\-–—]?\s*/i;
     const askChatLabel = /^\s*(?:#{1,6}\s*)?ΡΩΤΗΣΕ\s+ΤΟ\s+CHAT\s+ΓΙΑ\s+ΑΥΤΟ\s+ΤΟ\s+ΕΡΓΑΛΕΙΟ\b/i;
-    const narration = /^(?:Αυτό\s+(?:σημαίνει|δείχνει)|Η\s+(?:εξίσωση|γραφική\s+παράσταση|παραβολή)\b|Επομένως\b|Συνεπώς\b|Παρατηρούμε\b|Όπου\b|Για\s+να\b)/i;
-    const mathNotation = /(?:[=<>≤≥±√∑Δπ²³%]|\\(?:frac|sqrt|Delta|neq|times|cdot))/i;
     const lines = normalizedText
       .split(/\r?\n/)
       .filter((line) => !askChatLabel.test(line))
       .map((line) => line.replace(removableLabel, '').trim())
-      .flatMap((line) => {
-        if (!line) return [];
-        const discriminant = line.match(/^(?:Αν\s*)?Δ\s*(>|<|=)\s*0\s*[:：]?\s*(.*)$/i);
-        if (discriminant) {
-          const [, operator, explanation] = discriminant;
-          const hasRoots = /ρίζ/i.test(explanation);
-          const roots = operator === '>' ? '2 πραγματικές ρίζες' : operator === '<' ? '0 πραγματικές ρίζες' : '1 διπλή πραγματική ρίζα';
-          return [`Δ ${operator} 0${hasRoots ? ` → ${roots}` : ''}`];
-        }
-        if (narration.test(line) || (/[.!?]$/.test(line) && !mathNotation.test(line)) || (line.length > 100 && !mathNotation.test(line))) return [];
-        return [line];
-      });
+      .filter(Boolean);
     return [...new Set(lines)].join('\n').trim();
   } catch (error) {
     console.error('Could not parse whiteboard text:', error);
@@ -285,6 +271,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   const speechDoneRef = useRef(false);
   const writingTimerRef = useRef<number | null>(null);
   const advanceTimerRef = useRef<number | null>(null);
+  const speechWatchdogRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
@@ -317,8 +304,10 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   const clearPlaybackTimers = useCallback(() => {
     if (writingTimerRef.current !== null) window.clearInterval(writingTimerRef.current);
     if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current);
+    if (speechWatchdogRef.current !== null) window.clearTimeout(speechWatchdogRef.current);
     writingTimerRef.current = null;
     advanceTimerRef.current = null;
+    speechWatchdogRef.current = null;
   }, []);
 
   const stopAudio = useCallback(() => {
@@ -355,7 +344,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
         playRef.current = false;
         setIsPlaying(false);
       }
-    }, 2500);
+    }, 1200);
   }, [steps, stepIndex, stopAudio]);
 
   const centerOnStep = useCallback((index: number, currentZoom = zoom) => {
@@ -448,7 +437,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
         writingTimerRef.current = null;
         scheduleAdvance(session);
       }
-    }, 48);
+    }, 32);
 
     if (mutedRef.current || !activeSpeech.trim()) {
       speechDoneRef.current = true;
@@ -471,74 +460,42 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
         const utterance = new SpeechSynthesisUtterance(speechText);
         utterance.lang = 'el-GR';
         utterance.rate = speechRateRef.current;
+        utterance.onboundary = (event) => {
+          if (controller.signal.aborted || session !== sessionRef.current) return;
+          if (typeof event.charIndex !== 'number') return;
+          const nextText = speechText.slice(0, Math.max(0, event.charIndex));
+          const visibleLength = Math.min(preprocessedBoard.length, nextText.length);
+          setTypedBoard(preprocessedBoard.slice(0, visibleLength));
+        };
         utterance.onend = () => {
           if (controller.signal.aborted || session !== sessionRef.current) return;
+          if (speechWatchdogRef.current !== null) window.clearTimeout(speechWatchdogRef.current);
+          speechWatchdogRef.current = null;
+          setTypedBoard(preprocessedBoard);
+          writingDoneRef.current = true;
           speechDoneRef.current = true;
           scheduleAdvance(session);
         };
         utterance.onerror = () => {
           if (controller.signal.aborted || session !== sessionRef.current) return;
+          if (speechWatchdogRef.current !== null) window.clearTimeout(speechWatchdogRef.current);
+          speechWatchdogRef.current = null;
           speechDoneRef.current = true;
           scheduleAdvance(session);
         };
         utteranceRef.current = utterance;
         window.speechSynthesis.speak(utterance);
+        speechWatchdogRef.current = window.setTimeout(() => {
+          if (controller.signal.aborted || session !== sessionRef.current) return;
+          setTypedBoard(preprocessedBoard);
+          writingDoneRef.current = true;
+          speechDoneRef.current = true;
+          speechWatchdogRef.current = null;
+          scheduleAdvance(session);
+        }, 45_000);
         if (!playRef.current) window.speechSynthesis.pause();
       };
-
-      void (async () => {
-        if (Date.now() < edgeTtsDisabledUntil) {
-          fallbackToBrowserSpeech();
-          return;
-        }
-        try {
-          const response = await fetch('/api/tts', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: speechText, voice: VOICES[voice] }),
-            signal: controller.signal,
-          });
-          if (!response.ok) {
-            if (response.status === 429) edgeTtsDisabledUntil = Date.now() + 60_000;
-            throw new Error(`TTS endpoint responded with ${response.status}`);
-          }
-          const audioBlob = await response.blob();
-          if (!audioBlob.size) throw new Error('TTS endpoint returned empty audio');
-          if (controller.signal.aborted || session !== sessionRef.current) return;
-          if (mutedRef.current) {
-            speechDoneRef.current = true;
-            scheduleAdvance(session);
-            return;
-          }
-          const audioUrl = URL.createObjectURL(audioBlob);
-          audioUrlRef.current = audioUrl;
-          const audio = new Audio(audioUrl);
-          audioRef.current = audio;
-          audio.playbackRate = speechRateRef.current;
-          audio.onended = () => {
-            if (controller.signal.aborted || session !== sessionRef.current) return;
-            speechDoneRef.current = true;
-            scheduleAdvance(session);
-          };
-          audio.onerror = () => {
-            if (controller.signal.aborted || session !== sessionRef.current) return;
-            speechDoneRef.current = true;
-            scheduleAdvance(session);
-          };
-          if (playRef.current) {
-            void audio.play().catch((error: unknown) => {
-              if (controller.signal.aborted || session !== sessionRef.current) return;
-              console.error('Could not play Edge TTS audio:', error);
-              speechDoneRef.current = true;
-              scheduleAdvance(session);
-            });
-          }
-        } catch (error) {
-          if (controller.signal.aborted || session !== sessionRef.current) return;
-          console.error('Edge TTS network request failed; using browser speech synthesis:', error);
-          fallbackToBrowserSpeech();
-        }
-      })();
+      fallbackToBrowserSpeech();
     }
 
     return () => {
@@ -602,8 +559,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     sessionRef.current += 1;
     clearPlaybackTimers();
     stopAudio();
-    playRef.current = true;
-    setIsPlaying(true);
+    playRef.current = isPlaying && isActive;
     setStepIndex(nextIndex);
   };
 
@@ -748,9 +704,9 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
         aria-label={lang === 'el' ? 'Μετακινήσιμος καμβάς πίνακα' : 'Pannable whiteboard canvas'}
         className={`relative touch-none overflow-hidden border border-emerald-200/20 ${isFullscreen ? 'min-h-0 flex-1' : 'h-[min(66vh,720px)] min-h-90 shrink-0 rounded-xl'} ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
         style={{
-          backgroundColor: '#020c10',
-          backgroundImage: 'radial-gradient(circle, rgba(148,163,184,.28) 1px, transparent 1px), radial-gradient(ellipse at center, rgba(15,50,43,.88), rgba(2,12,16,.98))',
-          backgroundSize: '24px 24px, 100% 100%',
+          backgroundColor: '#081827',
+          backgroundImage: 'radial-gradient(ellipse at 50% 20%, rgba(56,189,248,.16), transparent 42%), radial-gradient(ellipse at 85% 85%, rgba(52,211,153,.10), transparent 38%), linear-gradient(145deg, #0b1f30 0%, #071521 58%, #0a1824 100%)',
+          backgroundSize: '100% 100%, 100% 100%, 100% 100%',
         }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -798,7 +754,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                 style={{ left: position.x, top: position.y, width: position.width }}
               >
                 <WhiteboardRenderBoundary fallback={lang === 'el' ? 'Αυτό το βήμα δεν μπορεί να εμφανιστεί.' : 'This step could not be displayed.'}>
-                <div className="whitespace-pre-wrap font-mono text-base font-semibold leading-7 text-emerald-50 [text-shadow:0_0_8px_rgba(167,243,208,.18)]">
+                <div className="whitespace-pre-wrap font-mono text-lg font-semibold leading-8 text-emerald-50 sm:text-xl sm:leading-9 [text-shadow:0_0_8px_rgba(167,243,208,.18)]">
                   <MarkdownContent>{stepText}</MarkdownContent>
                   {isCurrent && isActive && isPlaying && Array.from(typedBoard).length < tokenizedBoard.length && <span className="ml-1 inline-block h-5 w-0.5 animate-pulse bg-emerald-200 align-middle" />}
                 </div>

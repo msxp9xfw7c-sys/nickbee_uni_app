@@ -2,6 +2,10 @@ import { buildChatSystemInstruction, type ChatMessage, type StudyMode } from './
 
 export const OLLAMA_MODEL_ID = 'ollama:gemma3:4b';
 const OLLAMA_MODEL_NAME = 'gemma3:4b';
+export const OLLAMA_MODEL_IDS: Record<string, string> = {
+  'ollama:gemma3:4b': 'gemma3:4b',
+  'ollama:qwen/qwen3-4b-thinking-2507': 'qwen/qwen3-4b-thinking-2507',
+};
 const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
 const OLLAMA_REQUEST_TIMEOUT_MS = 120_000;
 
@@ -74,12 +78,17 @@ export async function executeOllamaTurn({
     ...contents,
   ];
 
+  const requestedModel = model.startsWith('ollama:')
+    ? model
+    : OLLAMA_MODEL_ID;
+  const ollamaModelName = OLLAMA_MODEL_IDS[requestedModel] || OLLAMA_MODEL_NAME;
+
   let response: Response;
   try {
     response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: OLLAMA_MODEL_NAME, messages: requestMessages, stream: false }),
+      body: JSON.stringify({ model: ollamaModelName, messages: requestMessages, stream: false }),
       signal: AbortSignal.timeout(OLLAMA_REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
@@ -104,7 +113,7 @@ export async function executeOllamaTurn({
   if (!response.ok) {
     const detail = typeof data.error === 'string' ? data.error : `HTTP ${response.status}`;
     if (response.status === 404 || /model .* not found/i.test(detail)) {
-      throw new Error(`Το μοντέλο ${OLLAMA_MODEL_NAME} δεν βρέθηκε στο Ollama. Κατέβασέ το με: ollama pull ${OLLAMA_MODEL_NAME}`);
+      throw new Error(`Το μοντέλο ${ollamaModelName} δεν βρέθηκε στο Ollama. Κατέβασέ το με: ollama pull ${ollamaModelName}`);
     }
     throw new Error(`Σφάλμα Ollama: ${detail}`);
   }
@@ -116,7 +125,7 @@ export async function executeOllamaTurn({
 
   return {
     text: text.trim(),
-    modelUsed: data.model || OLLAMA_MODEL_NAME,
+    modelUsed: data.model || ollamaModelName,
     keySwitched: false,
   };
 }

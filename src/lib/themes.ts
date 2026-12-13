@@ -197,6 +197,13 @@ export const AVAILABLE_MODELS: ModelOption[] = [
     descEl: 'Τοπικό μοντέλο μέσω Ollama στο http://localhost:11434',
     descEn: 'Local model through Ollama at http://localhost:11434',
   },
+  {
+    id: 'ollama:qwen/qwen3-4b-thinking-2507',
+    name: 'Τοπικό Ollama · qwen3-4b-thinking',
+    badge: 'Ollama Qwen',
+    descEl: 'Τοπικό μοντέλο Qwen 3 4B Thinking μέσω Ollama',
+    descEn: 'Local Qwen 3 4B Thinking model through Ollama',
+  },
 ];
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
