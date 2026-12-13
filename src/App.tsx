@@ -38,7 +38,19 @@ interface ChatResponse {
   durationMs?: number;
 }
 
-const INTERACTIVE_WHITEBOARD_INSTRUCTION = `Απάντησε αποκλειστικά με έγκυρο JSON, χωρίς Markdown fences ή άλλο κείμενο, ακριβώς στη μορφή {"title":"...","steps":[{"board":"...","speech":"...","note":"...","emphasis":["..."],"simplifications":[{"from":"...","to":"..."}],"diagram":{"nodes":[{"id":"...","label":"...","level":0}],"links":[{"from":"...","to":"...","label":"..."}]}}]}. Παρήγαγε 4 έως 6 διαδοχικά διδακτικά βήματα. Τα board, speech και note είναι υποχρεωτικά strings, το emphasis και simplifications είναι προαιρετικοί πίνακες, και το diagram είναι προαιρετικό. Το board περιέχει σύντομη γραφή για τον πίνακα, με έγκυρο LaTeX μέσα σε $...$ ή $$...$$ για τύπους, εκθέτες, κλάσματα και σύμβολα. Χρησιμοποίησε **έντονα** για βασικά σημεία και ~~διαγραφή~~ μόνο για όρους που απλοποιούνται. Βάλε 1–3 βασικούς όρους στο emphasis όταν χρειάζεται, και simplifications με τα αρχικά και απλοποιημένα μέλη όταν γίνεται πράξη απλοποίησης. Για θεωρία, Ιστορία ή παράδοση, χρησιμοποίησε diagram με 2–8 κόμβους, σαφή id, label, level από 0 έως 3 και links μόνο μεταξύ υπαρκτών κόμβων. Το speech είναι φυσική προφορική εξήγηση στα ελληνικά, ολογράφως, χωρίς σύμβολα ή τύπους που εκφωνούνται άσχημα. Το note είναι σύντομη υπενθύμιση ή παγίδα εξετάσεων ή κενό string. Χρησιμοποίησε καθιερωμένη ελληνική ορολογία όπου ταιριάζει (ημίτονο, συνημίτονο, εφαπτομένη, διακρίνουσα, ρίζες) και σωστούς χημικούς δείκτες/φορτία. Μην επινοείς δεδομένα.`;
+const INTERACTIVE_WHITEBOARD_INSTRUCTION = `
+Για κάθε θέμα, δημιούργησε 4–6 διδακτικά βήματα και επέστρεψε μόνο ένα έγκυρο JSON αντικείμενο στο root, χωρίς array στο root, χωρίς Markdown fences ή άλλο κείμενο. Η μορφή είναι {"title":"Τίτλος","steps":[{"board":"...","speech":"..."}, ...]}. Κάθε βήμα έχει υποχρεωτικά τα πεδία board και speech, και μπορεί να έχει zone, highlights, visual, checkQuestion, note, emphasis και simplifications.
+
+- Το board προορίζεται αποκλειστικά για ορατές σημειώσεις: σύντομες επικεφαλίδες, λέξεις-κλειδιά, δεδομένα, τύπους και μικρά βήματα λύσης. Ποτέ αφηγηματικές προτάσεις ή εξηγήσεις σε παραγράφους.
+- Το speech είναι η φυσική προφορική διδασκαλία του καθηγητή και δεν πρέπει να αντιγράφεται στο board ή στο note.
+- Γράφε μαθηματικά στο board μόνο με Unicode σύμβολα (Δ, π, ², √, ·, ≠, ≤, ≥, ημ, συν, εφ), ποτέ με LaTeX ή backslashes.
+- Το note είναι προαιρετικό, σύντομο και μη επαναλαμβανόμενο. Μην το χρησιμοποιείς για αφήγηση.
+- Χρησιμοποίησε zone: header|left-visual|right-math|bottom-summary. Για κατάλληλα θέματα συμπλήρωσε visual ως triangle, bars ή diagram, με έγκυρα δεδομένα.
+- Χρησιμοποίησε highlights με χρώματα emerald|sky|amber|rose και κράτησε τα χρώματα συνεπή με το αντίστοιχο οπτικό στοιχείο.
+- Πρόσθεσε το πολύ ένα σύντομο checkQuestion με 2–6 επιλογές, σωστό correctIndex και σύντομη εξήγηση.
+
+Μην επινοείς δεδομένα. Χρησιμοποίησε καθιερωμένη ελληνική ορολογία.
+ΑΠΑΓΟΡΕΥΣΗ ΕΠΙΝΟΗΣΗΣ: Αν η εκφώνηση περιέχει μόνο γενικούς συντελεστές α,β,γ ή γράμματα και δεν δίνονται αριθμητικές τιμές, μην εμφανίζεις συγκεκριμένες ρίζες, αριθμητικά παραδείγματα αποτελεσμάτων ή ψευδή δεδομένα. Κράτησε τις ρίζες συμβολικές με x₁ και x₂. Αν δίνονται συγκεκριμένοι αριθμοί, χρησιμοποίησε μόνο αυτούς και έλεγξε αντικατάσταση και διακρίνουσα.`;
 
 async function requestChat(payload: Record<string, unknown>): Promise<ChatResponse> {
   const createResponse = await fetch('/api/chat/jobs', {
@@ -51,8 +63,12 @@ async function requestChat(payload: Record<string, unknown>): Promise<ChatRespon
     throw new Error(created.error || 'Chat request failed');
   }
 
+  const pollingStartedAt = Date.now();
   while (true) {
     await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    if (Date.now() - pollingStartedAt > 75_000) {
+      throw new Error('Η AI ανάλυση έληξε χωρίς απόκριση. Δοκίμασε ξανά ή άλλαξε API key.');
+    }
     const response = await fetch(`/api/chat/jobs/${encodeURIComponent(created.jobId)}`);
     const job = await response.json() as {
       status?: 'pending' | 'completed' | 'failed';
@@ -234,13 +250,16 @@ export default function App() {
   ): Promise<string | undefined> => {
     const userMsgId = Math.random().toString();
     const requestTabId = activeTabId;
+    if (generatingTabs.has(requestTabId)) return;
     const requestTab = conversationTabs.find((tab) => tab.id === requestTabId) || activeTab;
     const requestMessages = requestTab.messages;
     const requestApiKeyId = requestTab.apiKeyId;
     const timestampStr = new Date().toLocaleTimeString();
     const internalPayload = text;
     const visibleText = displayTextOverride?.trim() || text;
-    const useInteractiveBoard = interactiveBoardEnabled && !displayTextOverride;
+    const useInteractiveBoard = mode === 'whiteboard' || (
+      !displayTextOverride && (interactiveBoardEnabled || studyMode === 'whiteboard')
+    );
     const requestMode: StudyMode | 'interactive_board' = useInteractiveBoard
       ? 'interactive_board'
       : displayTextOverride ? 'general' : mode;
@@ -335,7 +354,10 @@ export default function App() {
     const tab = conversationTabs.find((item) => item.id === requestTabId) || activeTab;
     const messageIndex = tab.messages.findIndex((message) => message.id === targetMessageId && message.role === 'user');
     if (messageIndex < 0) return;
-    const requestMode: StudyMode | 'interactive_board' = interactiveBoardEnabled ? 'interactive_board' : studyMode;
+    const useInteractiveBoard = !tab.messages[messageIndex].internalPrompt && (
+      interactiveBoardEnabled || studyMode === 'whiteboard'
+    );
+    const requestMode: StudyMode | 'interactive_board' = useInteractiveBoard ? 'interactive_board' : studyMode;
     const updatedUser = { ...tab.messages[messageIndex], text: text.trim(), internalPrompt: undefined, requestMode, requestModel: selectedModel, timestamp: new Date().toLocaleTimeString() };
     const historyWithoutOldAnswer = tab.messages.slice(0, messageIndex).concat(updatedUser);
     updateConversationTab(requestTabId, (current) => ({ ...current, messages: historyWithoutOldAnswer }));
@@ -350,8 +372,8 @@ export default function App() {
         useSearchGrounding,
         model: selectedModel,
         apiKeyId: tab.apiKeyId,
-        mode: interactiveBoardEnabled ? 'general' : studyMode,
-        ...(interactiveBoardEnabled ? { systemInstruction: INTERACTIVE_WHITEBOARD_INSTRUCTION } : {}),
+        mode: useInteractiveBoard ? 'general' : studyMode,
+        ...(useInteractiveBoard ? { systemInstruction: INTERACTIVE_WHITEBOARD_INSTRUCTION } : {}),
       });
       const responseDurationMs = Date.now() - requestStartedAt;
       recordResponseTime(selectedModel, requestMode, text, updatedUser.attachments?.length ?? 0, responseDurationMs);
@@ -429,7 +451,7 @@ export default function App() {
 
   if (!layoutMode) {
     return (
-      <main className="relative flex min-h-[100dvh] items-center justify-center overflow-hidden bg-[#080b16] px-6 text-slate-100">
+      <main className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-[#080b16] px-6 text-slate-100">
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_25%,rgba(16,185,129,0.16),transparent_38%),radial-gradient(ellipse_at_15%_85%,rgba(59,130,246,0.12),transparent_35%)]" />
         <div className="relative flex w-full max-w-sm flex-col items-center">
           <div className="mb-4 flex h-16 w-16 items-center justify-center overflow-hidden rounded-full border border-emerald-300/50 bg-slate-900 shadow-[0_0_45px_rgba(16,185,129,0.25)]">
@@ -464,7 +486,7 @@ export default function App() {
 
   return (
     <div
-      className={`${isMobileLayout ? 'mx-auto h-auto min-h-[100dvh] w-full max-w-[560px] overflow-visible' : 'h-screen h-[100dvh] min-h-0 overflow-hidden max-lg:h-auto max-lg:min-h-[100dvh] max-lg:overflow-visible'} flex flex-col ${currentTheme.classes.bgRoot} text-slate-100 font-mono antialiased selection:bg-amber-500/30 selection:text-amber-200`}
+      className={`${isMobileLayout ? 'mx-auto h-auto min-h-dvh w-full max-w-140 overflow-visible' : 'h-dvh min-h-0 overflow-hidden max-lg:h-auto max-lg:min-h-dvh max-lg:overflow-visible'} flex flex-col ${currentTheme.classes.bgRoot} text-slate-100 font-mono antialiased selection:bg-amber-500/30 selection:text-amber-200`}
     >
       {/* Toast Notification */}
       {notification && (
@@ -588,7 +610,7 @@ export default function App() {
       <UniversityHubModal
         isOpen={universityHubOpen}
         onClose={() => setUniversityHubOpen(false)}
-        onRunAction={(prompt, atts) => handleSendMessage(prompt, atts)}
+        onRunAction={(prompt, atts, displayText) => handleSendMessage(prompt, atts, undefined, displayText)}
         currentTheme={currentTheme}
         lang={lang}
         onOpenChemistry={() => { setChemistryWorkspaceOpen(true); setChemistryWorkspaceRequest((request) => request + 1); }}

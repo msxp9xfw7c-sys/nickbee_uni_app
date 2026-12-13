@@ -15,51 +15,29 @@ export function parseQuizFromText(text: string): { cleanedText: string; quiz: Qu
 
   const trimmed = text.trim();
 
-  // 1. Try markdown code block with quiz or json
-  const codeBlockRegex = /```(?:quiz|json)?\s*(\{[\s\S]*?"questions"\s*:\s*\[[\s\S]*?\}\s*)\s*```/i;
-  const blockMatch = trimmed.match(codeBlockRegex);
+  const fencedBlocks = [...trimmed.matchAll(/```(?:quiz|json)?[ \t]*\r?\n?([\s\S]*?)```/gi)];
+  const candidates = fencedBlocks.map((match) => ({
+    source: match[0],
+    json: match[1].trim(),
+    start: match.index ?? 0,
+    end: (match.index ?? 0) + match[0].length,
+  }));
+  candidates.push(...extractJsonObjects(trimmed).map(({ json, start, end }) => ({
+    source: trimmed.slice(start, end),
+    json,
+    start,
+    end,
+  })));
 
-  if (blockMatch && blockMatch[1]) {
-    const parsed = tryParseJson(blockMatch[1]);
-    if (parsed && isValidQuiz(parsed)) {
-      const cleaned = trimmed.replace(blockMatch[0], '').trim();
-      return {
-        cleanedText: cleaned || (parsed.title ? `### 🎓 ${parsed.title}` : ''),
-        quiz: sanitizeQuiz(parsed),
-      };
-    }
-  }
-
-  // 2. Check if the entire string or a large section is raw JSON (starts with { and ends with })
-  if (trimmed.startsWith('{') && trimmed.includes('"questions"')) {
-    const parsed = tryParseJson(trimmed);
-    if (parsed && isValidQuiz(parsed)) {
-      return {
-        cleanedText: parsed.title ? `### 🎓 ${parsed.title}` : '',
-        quiz: sanitizeQuiz(parsed),
-      };
-    }
-  }
-
-  // 3. Search for the outermost JSON object containing "questions" in mixed text
-  const firstBrace = trimmed.indexOf('{');
-  const lastBrace = trimmed.lastIndexOf('}');
-
-  if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
-    const candidateJson = trimmed.substring(firstBrace, lastBrace + 1);
-    if (candidateJson.includes('"questions"')) {
-      const parsed = tryParseJson(candidateJson);
-      if (parsed && isValidQuiz(parsed)) {
-        const textBefore = trimmed.substring(0, firstBrace).trim();
-        const textAfter = trimmed.substring(lastBrace + 1).trim();
-        const combinedCleaned = [textBefore, textAfter].filter(Boolean).join('\n\n');
-
-        return {
-          cleanedText: combinedCleaned || (parsed.title ? `### 🎓 ${parsed.title}` : ''),
-          quiz: sanitizeQuiz(parsed),
-        };
-      }
-    }
+  for (const candidate of candidates) {
+    if (!candidate.json.includes('"questions"') && !candidate.json.includes("'questions'")) continue;
+    const parsed = tryParseJson(candidate.json);
+    if (!parsed || !isValidQuiz(parsed)) continue;
+    const cleaned = `${trimmed.slice(0, candidate.start)}${trimmed.slice(candidate.end)}`.trim();
+    return {
+      cleanedText: cleaned || (parsed.title ? `### 🎓 ${parsed.title}` : ''),
+      quiz: sanitizeQuiz(parsed),
+    };
   }
 
   // 4. Try parsing plain text multiple-choice questions if standard JSON was not found
@@ -74,19 +52,92 @@ export function parseQuizFromText(text: string): { cleanedText: string; quiz: Qu
   return { cleanedText: text, quiz: null };
 }
 
+function extractJsonObjects(text: string): Array<{ json: string; start: number; end: number }> {
+  const candidates: Array<{ json: string; start: number; end: number }> = [];
+  for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index += 1) {
+      const character = text[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === '\\') escaped = true;
+        else if (character === '"') inString = false;
+      } else if (character === '"') inString = true;
+      else if (character === '{') depth += 1;
+      else if (character === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          candidates.push({ json: text.slice(start, index + 1), start, end: index + 1 });
+          break;
+        }
+      }
+    }
+  }
+  return candidates;
+}
+
+function repairJson(json: string): string {
+  let repaired = '';
+  let inString = false;
+  for (let index = 0; index < json.length; index += 1) {
+    const character = json[index];
+    if (!inString) {
+      if (character === '"') inString = true;
+      repaired += character;
+      continue;
+    }
+    if (character === '\\') {
+      const next = json[index + 1];
+      if (next && /^[a-z]$/i.test(next) && /^[a-z]$/i.test(json[index + 2] || '')) {
+        repaired += '\\\\';
+        continue;
+      }
+      if (next && '"\\/bfnrt'.includes(next)) {
+        repaired += character + next;
+        index += 1;
+      } else if (next === 'u' && /^[\da-f]{4}$/i.test(json.slice(index + 2, index + 6))) {
+        repaired += json.slice(index, index + 6);
+        index += 5;
+      } else {
+        repaired += '\\\\';
+      }
+      continue;
+    }
+    if (character === '"') inString = false;
+    repaired += character;
+  }
+
+  let withoutTrailingCommas = '';
+  inString = false;
+  let escaped = false;
+  for (let index = 0; index < repaired.length; index += 1) {
+    const character = repaired[index];
+    if (inString) {
+      withoutTrailingCommas += character;
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') inString = false;
+    } else if (character === '"') {
+      inString = true;
+      withoutTrailingCommas += character;
+    } else if (character === ',') {
+      let next = index + 1;
+      while (next < repaired.length && /\s/.test(repaired[next])) next += 1;
+      if (repaired[next] !== '}' && repaired[next] !== ']') withoutTrailingCommas += character;
+    } else {
+      withoutTrailingCommas += character;
+    }
+  }
+  return withoutTrailingCommas;
+}
+
 function tryParseJson(jsonStr: string): any {
   try {
-    return JSON.parse(jsonStr);
+    return JSON.parse(repairJson(jsonStr));
   } catch {
-    // Attempt simple repair: remove trailing commas before ] or }
-    try {
-      const repaired = jsonStr
-        .replace(/,\s*([\]}])/g, '$1')
-        .replace(/(['"])?([a-zA-Z0-9_]+)(['"])?:/g, '"$2":');
-      return JSON.parse(repaired);
-    } catch {
-      return null;
-    }
+    try { return JSON.parse(jsonStr); } catch { return null; }
   }
 }
 

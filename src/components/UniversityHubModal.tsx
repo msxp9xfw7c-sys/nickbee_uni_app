@@ -20,7 +20,7 @@ import { AppTheme, MultimodalAttachment } from '../types';
 interface UniversityHubModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onRunAction: (prompt: string, attachments?: MultimodalAttachment[]) => void;
+  onRunAction: (prompt: string, attachments?: MultimodalAttachment[], displayText?: string) => void;
   currentTheme: AppTheme;
   lang: 'el' | 'en';
   onOpenChemistry: () => void;
@@ -124,7 +124,10 @@ export const UniversityHubModal: React.FC<UniversityHubModalProps> = ({
       prompt += `\n\nΕπιπλέον οδηγίες χρήστη: ${additionalNotes.trim()}`;
     }
 
-    onRunAction(prompt, uploadedFiles.length > 0 ? uploadedFiles : undefined);
+    const displayText = actionType === 'quiz'
+      ? `Κουίζ πολλαπλής επιλογής ${coursePrefix}${uploadedFiles.length > 0 ? ' από τα συνημμένα' : ''}`
+      : undefined;
+    onRunAction(prompt, uploadedFiles.length > 0 ? uploadedFiles : undefined, displayText);
     onClose();
   };
 
@@ -135,7 +138,7 @@ export const UniversityHubModal: React.FC<UniversityHubModalProps> = ({
     const prompt = `Φτιάξε ένα διαδραστικό Κουίζ Πολλαπλής Επιλογής ${questionCount} ερωτήσεων για το θέμα/μάθημα: "${course}" σε επίπεδο δυσκολίας: "${quizDifficulty}".
 Κάθε ερώτηση πρέπει να έχει 4 επιλογές (A, B, C, D), μόνο 1 σωστή, αναλυτική ακαδημαϊκή εξήγηση και το αντίστοιχο JSON \`\`\`quiz block στο τέλος για διαδραστική εκτέλεση.`;
 
-    onRunAction(prompt, uploadedFiles.length > 0 ? uploadedFiles : undefined);
+    onRunAction(prompt, uploadedFiles.length > 0 ? uploadedFiles : undefined, `Κουίζ πολλαπλής επιλογής · ${course}`);
     onClose();
   };
 

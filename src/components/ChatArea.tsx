@@ -38,7 +38,7 @@ import { parseFillInBlanksFromText } from '../utils/fillInBlanksParser';
 import { parseExamFromText } from '../utils/examParser';
 import { parseConceptMapFromText } from '../utils/conceptMapParser';
 import { parseInteractiveWhiteboard } from '../utils/interactiveWhiteboardParser';
-import type { InteractiveWhiteboardStep } from '../utils/interactiveWhiteboardParser';
+import type { InteractiveWhiteboardData, InteractiveWhiteboardStep } from '../utils/interactiveWhiteboardParser';
 import { getReliableResponseEstimate } from '../utils/responseTimeEstimator';
 import { parseWhiteboardBlock, WhiteboardSteps } from './WhiteboardSteps';
 import { InteractiveWhiteboard } from './InteractiveWhiteboard';
@@ -120,8 +120,8 @@ function isInteractiveLabRequest(text: string): boolean {
     /\binteractive\s+lab\b|\b2d\s+canvas\b|\bcanvas\s+animation\b|\blab\s+json\b|διαδραστικ(?:ό|ή|ο|ού)\s+(?:lab|εργαστ)|οπτικοποι|animation|ανιμ(?:έισιον|εισιόν)|πρόβλεψ(?:η|ε)\s+(?:των\s+)?προϊόν|χημικ(?:ή|ές)\s+αντίδρασ|χημικ(?:ή|ές)\s+ένωσ|ισοστάθμ(?:ιση|ισε)/i.test(text);
 }
 
-function extractStudyData(text: string) {
-  const interactiveBoard = parseInteractiveWhiteboard(text);
+function extractStudyData(text: string, forceInteractiveBoard = false) {
+  const interactiveBoard = parseInteractiveWhiteboard(text, forceInteractiveBoard);
   const whiteboard = parseWhiteboardBlock(text);
   const flashcards = parseFlashcardsFromText(text);
   const socratic = parseSocraticFromText(text);
@@ -277,9 +277,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       return { id, title, stepIndex: index, totalSteps, board: step.board, speech: step.speech };
     });
   }, []);
-  const parsedMessages = new Map(messages.flatMap((msg) => {
+  const parsedMessages = new Map(messages.flatMap((msg, messageIndex) => {
     if (msg.role !== 'model') return [];
-    return [[msg.id, { quizData: extractQuizData(msg.text), studyData: extractStudyData(msg.text) }] as const];
+    const previousUser = messages.slice(0, messageIndex).reverse().find((message) => message.role === 'user');
+    const forceInteractiveBoard = previousUser?.requestMode === 'interactive_board' || previousUser?.requestMode === 'whiteboard';
+    return [[msg.id, {
+      quizData: extractQuizData(msg.text),
+      studyData: extractStudyData(msg.text, forceInteractiveBoard),
+    }] as const];
   }));
 
   const generatedStudyItems = messages.flatMap((msg) => {
@@ -291,6 +296,58 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const previousUser = messages.slice(0, messageIndex).reverse().find((message) => message.role === 'user');
     const study = parsed.studyData;
     if (previousUser?.text.startsWith('[[NICKBEE_WHITEBOARD_INTERACTION:')) return [];
+    const requestedInteractiveBoard = previousUser?.requestMode === 'interactive_board' || previousUser?.requestMode === 'whiteboard';
+    const interactiveWhiteboard = study.interactiveWhiteboard;
+    if (requestedInteractiveBoard && !interactiveWhiteboard) {
+      return [{
+        id: msg.id,
+        label: lang === 'el' ? 'Πίνακας' : 'Whiteboard',
+        title: lang === 'el' ? 'Ο πίνακας δεν δημιουργήθηκε' : 'Whiteboard was not generated',
+        content: (
+          <div className="rounded-xl border border-amber-400/30 bg-amber-950/20 p-4 text-sm text-amber-100">
+            <p className="font-bold">
+              {lang === 'el'
+                ? 'Η απάντηση δεν είχε έγκυρη δομή διαδραστικού πίνακα.'
+                : 'The response did not contain a valid interactive whiteboard structure.'}
+            </p>
+            {study.cleanedText.trim() && (
+              <div className="markdown-body mt-3 rounded-lg border border-white/10 bg-black/25 p-3 text-sm leading-6 text-slate-100">
+                <MarkdownContent>{study.cleanedText}</MarkdownContent>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => onSendMessage?.(
+                `${getUserPrompt(previousUser)}\n\nΗ προηγούμενη απάντηση δεν μπόρεσε να φορτωθεί ως πίνακας. Επέστρεψε μόνο ένα έγκυρο JSON αντικείμενο με title και 4-6 steps. Κάθε step πρέπει να έχει board και speech, και κανένα άλλο κείμενο ή Markdown.`,
+                previousUser.attachments,
+                'whiteboard',
+                previousUser.internalPrompt ? previousUser.text : undefined
+              )}
+              className="mt-3 rounded-lg border border-amber-300/30 bg-amber-400/10 px-3 py-2 text-xs font-bold hover:bg-amber-400/20"
+            >
+              {lang === 'el' ? 'Επαναδημιουργία πίνακα' : 'Retry whiteboard'}
+            </button>
+          </div>
+        ),
+      }];
+    }
+    if (requestedInteractiveBoard && interactiveWhiteboard) {
+      return [{
+        id: msg.id,
+        label: lang === 'el' ? 'Πίνακας' : 'Whiteboard',
+        title: interactiveWhiteboard.title,
+        content: (
+          <InteractiveWhiteboard
+            key={msg.id}
+            board={interactiveWhiteboard}
+            currentTheme={currentTheme}
+            lang={lang}
+            isActive={studyPanelVisible && selectedStudyId === msg.id}
+            onActiveStepChange={(step, index) => reportActiveWhiteboardStep(msg.id, interactiveWhiteboard.title, step, index, interactiveWhiteboard.steps.length)}
+          />
+        ),
+      }];
+    }
     if (study.whiteboard) {
       return [{
         id: msg.id,
@@ -342,7 +399,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       }];
     }
 
-    const interactiveWhiteboard = study.interactiveWhiteboard;
     if (interactiveWhiteboard) {
       return [{
         id: msg.id,
@@ -435,7 +491,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     id: 'chemistry-workspace',
     label: lang === 'el' ? 'Χημεία' : 'Chemistry',
     title: lang === 'el' ? 'Χημεία · Περιοδικός πίνακας' : 'Chemistry · Periodic table',
-    content: <ChemistryWorkspace currentTheme={currentTheme} lang={lang} onExplainReaction={(prompt, displayText) => onSendMessage?.(prompt, undefined, undefined, displayText)} />,
+    content: <ChemistryWorkspace currentTheme={currentTheme} lang={lang} onExplainReaction={(prompt, displayText, mode) => onSendMessage?.(prompt, undefined, mode === 'whiteboard' ? 'whiteboard' : undefined, displayText)} />,
   }] : [];
   const visibleGeneratedItems = generatedStudyItems.filter((item) => !dismissedStudyIds.has(item.id));
   const latestWhiteboard = visibleGeneratedItems.filter((item) =>
@@ -619,7 +675,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         className={`flex min-h-0 min-w-0 w-full flex-col ${isMobileLayout ? 'flex-none' : 'max-lg:flex-none lg:col-start-1'}`}
       >
       <div
-        className={`relative min-h-0 flex-1 overflow-y-auto px-3 pt-4 pb-5 space-y-5 ${isMobileLayout ? 'h-[42dvh] min-h-[260px] max-h-[480px] flex-none' : 'max-lg:h-[42dvh] max-lg:min-h-[260px] max-lg:max-h-[480px] max-lg:flex-none'} sm:px-4 sm:pt-6 sm:pb-8 ${currentTheme.classes.bgRoot} font-mono ${fontSizeClass} select-text`}
+        className={`relative min-h-0 flex-1 overflow-y-auto px-3 pt-4 pb-5 space-y-5 ${isMobileLayout ? 'h-[42dvh] min-h-65 max-h-120 flex-none' : 'max-lg:h-[42dvh] max-lg:min-h-65 max-lg:max-h-120 max-lg:flex-none'} sm:px-4 sm:pt-6 sm:pb-8 ${currentTheme.classes.bgRoot} font-mono ${fontSizeClass} select-text`}
         style={{ zoom: chatScale }}
       >
       {/* Optional Honeycomb Mesh Background Pattern */}
@@ -901,7 +957,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     <div className="whitespace-pre-wrap font-mono leading-relaxed text-amber-100">{msg.text}</div>
                   ) : quiz || deck || session || conceptMap || fillQuiz || exam || lab || labJson || mermaidCode || whiteboard || interactiveWhiteboard ? (
                     <div className="rounded-lg border border-amber-500/20 bg-black/20 px-3 py-2 text-xs text-amber-200/80">
-                      {lang === 'el' ? 'Το διαδραστικό εργαλείο είναι ανοιχτό στο πλαϊνό πάνελ.' : 'Interactive study tool is open in the side panel.'}
+                      {interactiveWhiteboard
+                        ? (lang === 'el' ? 'Ο πίνακας ενημερώθηκε και εμφανίζεται στο πλαϊνό πάνελ.' : 'The board was updated and is open in the side panel.')
+                        : (lang === 'el' ? 'Το διαδραστικό εργαλείο είναι ανοιχτό στο πλαϊνό πάνελ.' : 'Interactive study tool is open in the side panel.')}
                     </div>
                   ) : msg.text.startsWith('⚠️ [Σφάλμα') || msg.text.startsWith('[Σφάλμα') || msg.text.startsWith('⏱️') || msg.text.includes('Quota') || msg.text.includes('Rate Limit') ? (
                     <div className="p-3.5 rounded-xl bg-linear-to-br from-rose-950/60 to-black/80 border border-rose-500/50 text-rose-200 font-mono text-xs space-y-2.5 shadow-lg">
@@ -1109,7 +1167,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <span>‹</span><span>›</span>
           </span>
         </div>
-        <aside ref={studyPanelRef} role={studyExpanded ? 'dialog' : undefined} aria-hidden={!studyPanelOpen} aria-modal={studyExpanded || undefined} className={`${studyPanelOpen ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-col ${currentTheme.classes.borderPrimary} ${studyExpanded ? currentTheme.classes.bgRoot : currentTheme.classes.bgPanel} transition-[width,opacity] duration-200 ease-out ${studyExpanded ? 'fixed inset-0 z-[60] h-[100dvh] w-screen overflow-hidden border-0' : `w-full shrink-0 border-t ${isMobileLayout ? 'mt-4 min-h-[100dvh] scroll-mt-24' : 'max-lg:mt-4 max-lg:min-h-[100dvh] max-lg:scroll-mt-24 lg:col-start-3 lg:row-start-1 lg:h-full lg:border-l lg:border-t-0'}`}`}>
+        <aside ref={studyPanelRef} role={studyExpanded ? 'dialog' : undefined} aria-hidden={!studyPanelOpen} aria-modal={studyExpanded || undefined} className={`${studyPanelOpen ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-col ${currentTheme.classes.borderPrimary} ${studyExpanded ? currentTheme.classes.bgRoot : currentTheme.classes.bgPanel} transition-[width,opacity] duration-200 ease-out ${studyExpanded ? 'fixed inset-0 z-60 h-dvh w-screen overflow-hidden border-0' : `w-full shrink-0 border-t ${isMobileLayout ? 'mt-4 min-h-dvh scroll-mt-24' : 'max-lg:mt-4 max-lg:min-h-dvh max-lg:scroll-mt-24 lg:col-start-3 lg:row-start-1 lg:h-full lg:border-l lg:border-t-0'}`}`}>
           <div className="shrink-0 border-b border-white/10">
             <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
               <div className="min-w-0">
@@ -1231,23 +1289,25 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 studyHost
               )}
           </div>
-          <form onSubmit={submitStudyQuestion} className="shrink-0 border-t border-white/10 bg-black/20 p-3">
-            <label htmlFor="study-question" className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-emerald-200">
-              {lang === 'el' ? 'Ρώτησε το chat για αυτό το εργαλείο' : 'Ask chat about this tool'}
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="study-question"
-                value={studyQuestion}
-                onChange={(event) => setStudyQuestion(event.target.value)}
-                placeholder={lang === 'el' ? 'Γράψε την ερώτησή σου…' : 'Type your question…'}
-                className="min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-950/80 px-3 py-2 text-xs text-white outline-none placeholder:text-slate-500 focus:border-emerald-400/60"
-              />
-              <button type="submit" disabled={!studyQuestion.trim()} className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/25 disabled:opacity-40">
-                {lang === 'el' ? 'Στο chat ↙' : 'Send ↙'}
-              </button>
-            </div>
-          </form>
+          {studyItems.find((item) => item.id === selectedStudyId)?.label !== (lang === 'el' ? 'Πίνακας' : 'Whiteboard') && (
+            <form onSubmit={submitStudyQuestion} className="shrink-0 border-t border-white/10 bg-black/20 p-3">
+              <label htmlFor="study-question" className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-emerald-200">
+                {lang === 'el' ? 'Ρώτησε το chat για αυτό το εργαλείο' : 'Ask chat about this tool'}
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="study-question"
+                  value={studyQuestion}
+                  onChange={(event) => setStudyQuestion(event.target.value)}
+                  placeholder={lang === 'el' ? 'Γράψε την ερώτησή σου…' : 'Type your question…'}
+                  className="min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-950/80 px-3 py-2 text-xs text-white outline-none placeholder:text-slate-500 focus:border-emerald-400/60"
+                />
+                <button type="submit" disabled={!studyQuestion.trim()} className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/25 disabled:opacity-40">
+                  {lang === 'el' ? 'Στο chat ↙' : 'Send ↙'}
+                </button>
+              </div>
+            </form>
+          )}
         </aside>
         </>
       )}

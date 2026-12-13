@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Atom, FlaskConical, Minus, Plus, X } from 'lucide-react';
+import { Atom, FlaskConical, HelpCircle, ListChecks, Minus, Plus, Send, X } from 'lucide-react';
 import { PERIODIC_ELEMENTS, PeriodicElement } from '../lib/periodicTable';
 import { AppTheme } from '../types';
 import { OrganicChemistryWorkspace } from './OrganicChemistryWorkspace';
@@ -7,7 +7,7 @@ import { OrganicChemistryWorkspace } from './OrganicChemistryWorkspace';
 interface ChemistryWorkspaceProps {
   currentTheme: AppTheme;
   lang: 'el' | 'en';
-  onExplainReaction: (prompt: string, displayText?: string) => void;
+  onExplainReaction: (prompt: string, displayText?: string, mode?: 'lab' | 'whiteboard') => void;
 }
 
 interface Reactant {
@@ -172,6 +172,7 @@ export const ChemistryWorkspace: React.FC<ChemistryWorkspaceProps> = ({ currentT
   const [reactants, setReactants] = useState<Reactant[]>([]);
   const [search, setSearch] = useState('');
   const [manganeseLessonStep, setManganeseLessonStep] = useState<number | null>(null);
+  const [quickQuestion, setQuickQuestion] = useState('');
   const elementsBySymbol = useMemo(() => new Map(PERIODIC_ELEMENTS.map((element) => [element.symbol, element])), []);
   const selectedElements = selectedSymbols.map((symbol) => elementsBySymbol.get(symbol)).filter((element): element is PeriodicElement => Boolean(element));
   const currentCharges = selectedElements.map((element) => chargeOverrides[element.symbol] ?? defaultOxidation(element));
@@ -274,6 +275,48 @@ export const ChemistryWorkspace: React.FC<ChemistryWorkspaceProps> = ({ currentT
     onExplainReaction(internalPayload, lang === 'el' ? `Πρόβλεψη αντίδρασης: ${mixture}` : `Reaction prediction: ${mixture}`);
   };
 
+  const requestWhiteboard = (selectedReactants: Reactant[]) => {
+    if (selectedReactants.length < 2) return;
+    const mixture = selectedReactants.map((item) => formulaWithChargeText(item.formula, item.netCharge)).join(' + ');
+    const prompt = [
+      '[[NICKBEE_CHEMISTRY_REACTION_LAB]]',
+      lang === 'el'
+        ? `Δημιούργησε έναν διαδραστικό εκπαιδευτικό πίνακα για το θέμα «${mixture}».`
+        : `Create an interactive educational whiteboard for «${mixture}».`,
+      lang === 'el'
+        ? 'Πρώτα έλεγξε χημικά αν η πρόβλεψη είναι τεκμηριωμένη. Αν η απόδειξη ή οι συνθήκες δεν είναι σαφείς, μην επινοήσεις προϊόντα: δήλωσε τις παραδοχές και τις αβεβαιότητες.'
+        : 'First verify whether the chemistry prediction is supported. If evidence or conditions are ambiguous, do not invent products: state assumptions and uncertainty clearly.',
+      lang === 'el'
+        ? 'Ο πίνακας πρέπει να έχει 5-8 σύντομα βήματα, να ελέγχει όλα τα άτομα, να μην συμπεριλαμβάνει πρακτικές οδηγίες πειράματος και να ολοκληρώνεται με μικρή ερώτηση κατανόησης.'
+        : 'The board must have 5-8 short steps, verify every atom, exclude practical experiment instructions, and finish with a short comprehension check.',
+      'Επέστρεψε μόνο ένα έγκυρο JSON αντικείμενο με title και steps. Κάθε step έχει board, speech και προαιρετικά zone, highlights, visual ή checkQuestion.',
+    ].join('\n\n');
+    onExplainReaction(prompt, lang === 'el' ? `Πίνακας αντίδρασης: ${mixture}` : `Reaction board: ${mixture}`, 'whiteboard');
+  };
+
+  const submitQuickQuestion = () => {
+    const question = quickQuestion.trim();
+    if (!question) return;
+    const selectedReactants = canAddCurrentCompound && builtFormula
+      ? [...reactants, { formula: builtFormula, symbols: selectedElements.map((element) => element.symbol), charges: [...currentCharges], netCharge }]
+      : reactants;
+    const mixture = selectedReactants.map((item) => formulaWithChargeText(item.formula, item.netCharge)).join(' + ');
+    const prompt = [
+      '[[NICKBEE_CHEMISTRY_REACTION_LAB]]',
+      lang === 'el'
+        ? `Μένω μέσα στο εκπαιδευτικό χημικό θέμα «${mixture || 'περιοδικός πίνακας'}».`
+        : `Stay within the chemistry topic «${mixture || 'periodic table'}».`,
+      lang === 'el'
+        ? `Η ερώτησή μου είναι: ${question}`
+        : `My question is: ${question}`,
+      lang === 'el'
+        ? 'Απάντησε σύντομα και συγκεκριμένα, με έλεγχο των δεδομένων. Μην γράφεις προϊόντα ή συνθήκες που δεν τεκμηριώνεις. Αν χρειάζεται διευκρίνιση, κάνε μία ακριβή ερώτηση αντί να υποθέσεις.'
+        : 'Answer briefly and specifically, verifying the facts. Do not write unsubstantiated products or conditions. If clarification is needed, ask one precise question instead of guessing.',
+    ].join('\n\n');
+    onExplainReaction(prompt, lang === 'el' ? `Ερώτηση: ${question}` : `Question: ${question}`);
+    setQuickQuestion('');
+  };
+
   const elementButton = (element: PeriodicElement) => {
     const category = getCategory(element);
     const isSelected = selectedSymbols.includes(element.symbol);
@@ -302,6 +345,9 @@ export const ChemistryWorkspace: React.FC<ChemistryWorkspaceProps> = ({ currentT
           <h3 className="text-lg font-black text-white">{localized('Χημεία', 'Chemistry')}</h3>
           <p className="font-sans text-sm leading-6 text-slate-300">{localized('Επίλεξε δύο ή περισσότερα στοιχεία, ρύθμισε τα άτομα και πρόσθεσε ουδέτερους τύπους ή ιόντα.', 'Choose two or more elements, adjust atom counts, and add neutral formulas or ions.')}</p>
         </div>
+        <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2 py-1 text-[9px] font-bold text-emerald-200">
+          <ListChecks className="size-3" />{localized('Έλεγχος δεδομένων', 'Fact checking')}
+        </span>
       </header>
 
       <div role="tablist" aria-label={localized('Κλάδοι Χημείας', 'Chemistry branches')} className="flex flex-nowrap gap-2 overflow-x-auto">
@@ -325,7 +371,7 @@ export const ChemistryWorkspace: React.FC<ChemistryWorkspaceProps> = ({ currentT
           </div>
         ) : (
           <div className="min-w-0 w-full overflow-x-auto overscroll-x-contain pb-1">
-            <div className="@container w-full min-w-[42rem]">
+            <div className="@container w-full min-w-2xl">
             <div className="grid grid-cols-18 gap-0.5">
               {Array.from({ length: 7 }, (_, rowIndex) => Array.from({ length: 18 }, (_, groupIndex) => {
                 const element = byPosition.get(`${rowIndex + 1}-${groupIndex + 1}`);
@@ -466,16 +512,52 @@ export const ChemistryWorkspace: React.FC<ChemistryWorkspaceProps> = ({ currentT
               <div key={`empty-reactant-${index}`} className="flex min-h-14 items-center justify-center rounded-lg border border-dashed border-white/10 text-[10px] text-slate-600">{localized('Επίλεξε ένωση', 'Add a compound')}</div>
             ))}
           </div>
-          <button
-            type="button"
-            onClick={() => requestExplanation(canAddCurrentCompound && builtFormula
-              ? [...reactants, { formula: builtFormula, symbols: selectedElements.map((element) => element.symbol), charges: [...currentCharges], netCharge }]
-              : reactants)}
-            disabled={reactants.length + (canAddCurrentCompound ? 1 : 0) < 2}
-            className="mt-3 w-full rounded-lg border border-violet-300/30 bg-violet-300/10 px-4 py-2.5 text-sm font-bold text-violet-100 transition hover:bg-violet-300/20 disabled:cursor-not-allowed disabled:opacity-40"
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => requestExplanation(canAddCurrentCompound && builtFormula
+                ? [...reactants, { formula: builtFormula, symbols: selectedElements.map((element) => element.symbol), charges: [...currentCharges], netCharge }]
+                : reactants)}
+              disabled={reactants.length + (canAddCurrentCompound ? 1 : 0) < 2}
+              className="rounded-lg border border-violet-300/30 bg-violet-300/10 px-3 py-2.5 text-xs font-bold text-violet-100 transition hover:bg-violet-300/20 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {localized('Αντιδραστήριο → Lab', 'Reactants → Lab')}
+            </button>
+            <button
+              type="button"
+              onClick={() => requestWhiteboard(canAddCurrentCompound && builtFormula
+                ? [...reactants, { formula: builtFormula, symbols: selectedElements.map((element) => element.symbol), charges: [...currentCharges], netCharge }]
+                : reactants)}
+              disabled={reactants.length + (canAddCurrentCompound ? 1 : 0) < 2}
+              className="rounded-lg border border-cyan-300/30 bg-cyan-300/10 px-3 py-2.5 text-xs font-bold text-cyan-100 transition hover:bg-cyan-300/20 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {localized('Άνοιγμα πίνακα βήμα-βήμα', 'Open step-by-step board')}
+            </button>
+          </div>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              submitQuickQuestion();
+            }}
+            className="mt-2 rounded-lg border border-white/10 bg-slate-950/50 p-2"
           >
-            {localized('Υπολόγισε αντίδραση', 'Calculate reaction')}
-          </button>
+            <label htmlFor="chemistry-quick-question" className="mb-1.5 flex items-center gap-1.5 text-[10px] font-bold text-slate-300">
+              <HelpCircle className="size-3.5 text-cyan-300" />
+              {localized('Γρήγορη ερώτηση μέσα στο Εργαστήριο', 'Quick question inside the workspace')}
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="chemistry-quick-question"
+                value={quickQuestion}
+                onChange={(event) => setQuickQuestion(event.target.value)}
+                placeholder={localized('π.χ. Γιατί το Mn μειώνει τον αριθμό οξείδωσης;', 'e.g. Why does Mn change oxidation state?')}
+                className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/30 px-2.5 py-2 text-xs text-white outline-none placeholder:text-slate-600 focus:border-cyan-300/50"
+              />
+              <button type="submit" disabled={!quickQuestion.trim()} aria-label={localized('Αποστολή ερώτησης', 'Send question')} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-cyan-300/30 bg-cyan-300/10 px-2.5 py-2 text-xs font-bold text-cyan-100 disabled:opacity-40">
+                <Send className="size-3.5" />
+              </button>
+            </div>
+          </form>
         </div>
       </div>
 

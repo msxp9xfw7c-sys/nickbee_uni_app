@@ -4,6 +4,8 @@ import path from 'path';
 import fs from 'fs';
 import dns from 'dns';
 import crypto from 'crypto';
+import { rateLimit } from 'express-rate-limit';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { createServer as createViteServer } from 'vite';
 import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH, ensureKeyAndVault } from './server/fernet';
 import { addGeminiKey, executeChatTurn, getGeminiConfig, getGeminiKeyInfo, removeGeminiKey, renameGeminiKey, revealGeminiKey, selectGeminiApi, updateGeminiKeyModel, type StudyMode } from './server/gemini';
@@ -25,6 +27,13 @@ type ChatJob = {
 const chatJobs = new Map<string, ChatJob>();
 const CHAT_JOB_TTL_MS = 30 * 60 * 1000;
 const MAX_ACTIVE_CHAT_JOBS = 3;
+const edgeTtsVoices = new Set(['el-GR-NestorasNeural', 'el-GR-AthinaNeural']);
+const ttsRateLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+});
 
 function resetProviderUsage() {
   googleRequestsToday = 0;
@@ -75,8 +84,12 @@ async function executeSelectedChatTurn({
   apiKeyId?: string | null;
   mode?: StudyMode;
 }) {
-  if (model === OLLAMA_MODEL_ID) {
-    return executeOllamaTurn({ messages, model, useSearchGrounding, systemInstruction, mode });
+  const selectedModel = model.trim().toLowerCase();
+  if (selectedModel === OLLAMA_MODEL_ID) {
+    return executeOllamaTurn({ messages, model: OLLAMA_MODEL_ID, useSearchGrounding, systemInstruction, mode });
+  }
+  if (selectedModel.startsWith('ollama:')) {
+    throw new Error(`Το τοπικό μοντέλο "${model}" δεν υποστηρίζεται. Επίλεξε ${OLLAMA_MODEL_ID}.`);
   }
 
   registerGoogleRequest();
@@ -93,6 +106,42 @@ function removeExpiredChatJobs() {
 // Body parser configuration for handling multimodal uploads (images, audio, video, pdfs)
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+app.post('/api/tts', ttsRateLimit, async (req, res) => {
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const voice = typeof req.body?.voice === 'string' ? req.body.voice : '';
+  if (!text || text.length > 4000 || !edgeTtsVoices.has(voice)) {
+    return res.status(400).json({ error: 'Provide text up to 4000 characters and a supported Greek voice.' });
+  }
+
+  const tts = new MsEdgeTTS({ connectionTimeoutMs: 10_000, synthesisTimeoutMs: 45_000 });
+  const escapedText = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  try {
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(escapedText);
+    audioStream.once('error', (error) => {
+      console.error('Edge TTS synthesis error:', error);
+      tts.close();
+      if (!res.headersSent) res.status(502).json({ error: 'Greek speech synthesis failed.' });
+      else res.destroy();
+    });
+    audioStream.once('data', (firstChunk) => {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      res.write(firstChunk);
+      audioStream.pipe(res);
+    });
+    res.once('close', () => {
+      if (!audioStream.destroyed) audioStream.destroy();
+      tts.close();
+    });
+    audioStream.pipe(res);
+  } catch (error) {
+    tts.close();
+    console.error('Edge TTS request error:', error);
+    if (!res.headersSent) res.status(502).json({ error: 'Greek speech synthesis is unavailable.' });
+  }
+});
 
 // Ensure key file and vault directory exist on startup
 ensureKeyAndVault();

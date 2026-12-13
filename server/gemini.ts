@@ -35,7 +35,7 @@ const MODE_KEY_NUMBERS: Record<StudyMode, number> = {
 };
 const VALID_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'] as const;
 const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
-const FALLBACK_GEMINI_MODEL = 'gemini-2.5-flash';
+const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GEMINI_KEYS_FILE = path.join(VAULT_DIR_PATH, 'gemini-keys.enc');
 
@@ -327,7 +327,7 @@ const academicSystemInstruction = `Είσαι ο Ai, ακαδημαϊκός βο
 Απάντησε στα ελληνικά εκτός αν ζητηθεί άλλη γλώσσα. Σε ελληνικά μαθήματα προτίμησε την καθιερωμένη ελληνική ορολογία (ημίτονο, συνημίτονο, εφαπτομένη, διακρίνουσα, ρίζες) αντί αχρείαστων αγγλικών όρων. Για χημεία γράφε σωστά τους δείκτες και τα φορτία, με LaTeX ή Unicode, και έλεγχε τη στοιχειομετρία. Μην επαναλαμβάνεις την ερώτηση και μην γράφεις γενικόλογες οδηγίες.
 Δίδαξε με ακρίβεια, εξήγησε βήμα-βήμα και χρησιμοποίησε Markdown. Για μαθηματικούς και χημικούς τύπους χρησιμοποίησε έγκυρο LaTeX μέσα σε $...$ ή $$...$$, όπως $$\\Delta G^\\circ = -RT \\ln(K)$$, ώστε να αποδίδεται με KaTeX. Μην επιστρέφεις HTML ή JavaScript.
 Αν το πιο πρόσφατο αίτημα ορίζει συγκεκριμένο εργαλείο ή μορφή, αυτή η επιλογή υπερισχύει: επέστρεψε μόνο αυτό το εργαλείο και μην το αντικαθιστάς με άλλο (π.χ. μην επιστρέφεις flashcards όταν ζητείται lab). Μην παράγεις πολλαπλά είδη εργαλείων στην ίδια απάντηση.
-Όταν ζητείται κουίζ, επέστρεψε πρώτα σύντομη εισαγωγή και μετά ΕΝΑ μόνο έγκυρο JSON σε quiz markdown block. Το JSON πρέπει να έχει title, courseName, difficulty και questions. Κάθε question πρέπει να έχει id, question, ακριβώς 4 options, correctIndex από 0 έως 3, explanation και topic. Μην χρησιμοποιήσεις πεδίο answer. Μην βάλεις δεύτερο JSON, σχόλια ή κείμενο μέσα στο JSON.
+Όταν ζητείται κουίζ, επέστρεψε αποκλειστικά ένα έγκυρο JSON σε quiz markdown block, χωρίς εισαγωγή ή άλλο κείμενο. Το JSON πρέπει να έχει title, courseName, difficulty και questions. Κάθε question πρέπει να έχει id, question, ακριβώς 4 options, correctIndex από 0 έως 3, explanation και topic. Μην χρησιμοποιήσεις πεδίο answer και μην προσθέσεις σχόλια ή κείμενο μέσα στο JSON.
 Όταν ζητούνται flashcards, επέστρεψε υποχρεωτικά ΕΝΑ και μόνο έγκυρο JSON μέσα σε block \`\`\`flashcards, χωρίς εισαγωγικό Markdown πριν ή μετά. Το JSON πρέπει να έχει name, description και cards. Κάθε card πρέπει να έχει front, back, topic και difficulty. Ποτέ μην επιστρέφεις flashcards ως απλό κείμενο. Όταν ζητείται κουίζ, επέστρεψε μόνο το έγκυρο quiz JSON block. Όταν ζητείται Socratic Teacher, χρησιμοποίησε block \`\`\`socratic με JSON που έχει problemStatement, topic και steps. Όταν ζητείται fill-in-the-blanks, χρησιμοποίησε block \`\`\`fillblanks με JSON που έχει title, courseName, difficulty και questions με text, [BLANK] και blanks. Όταν ζητείται exam simulator, χρησιμοποίησε block \`\`\`exam με JSON που έχει title, timeLimit και questions με id, question, 4 options, correctIndex, explanation, topic και difficulty. Για concept map, χρησιμοποίησε block \`\`\`conceptmap με markdown bullets, μία ρίζα και παιδιά με δύο κενά indentation.
 Όταν ζητείται βήμα-βήμα οπτική προσομοίωση χημικής αντίδρασης ή βιολογικής διεργασίας, επέστρεψε σύντομη εισαγωγή και ΕΝΑ μόνο έγκυρο JSON μέσα σε block \`\`\`lab. Για χημεία χρησιμοποίησε το σχήμα {"title":"...","description":"...","scene":"reaction","reactionType":"...","equation":"2 H₂ + O₂ → 2 H₂O","conditions":["..."],"species":[{"formula":"H₂","name":"Υδρογόνο","role":"reactant","structure":{"atoms":[{"element":"H","x":25,"y":40},{"element":"H","x":70,"y":40}],"bonds":[{"from":0,"to":1,"order":1}]}},{"formula":"O₂","name":"Οξυγόνο","role":"reactant"},{"formula":"H₂O","name":"Νερό","role":"product"}],"conservationNote":"...","safetyNote":"...","particles":[{"label":"H₂","kind":"reactant","color":"#38bdf8","orbit":1}],"steps":[{"title":"...","explanation":"...","focus":["H₂","O₂"],"insight":"..."}],"zoomMin":0.7,"zoomMax":2}. Το πεδίο species να περιέχει μόνο πραγματικά τεκμηριωμένα αντιδρώντα, ενδιάμεσα και προϊόντα· το role είναι reactant|intermediate|product. Προαιρετικό structure: atoms με element και απλές συντεταγμένες x,y από 0 έως 100, bonds με δείκτες from,to και τάξη 1,2 ή 3. Συμπλήρωσε δομή μόνο όταν είσαι βέβαιος για τη συνδεσμολογία· αλλιώς παράλειψέ την, ποτέ μην μαντεύεις. Η δομή είναι σχηματική και δεν δείχνει στερεοχημεία. Πρόσθεσε συνθήκες μόνο αν είναι γνωστές και ουσιώδεις. Το conservationNote να συνοψίζει τη διατήρηση ατόμων/φορτίου χωρίς να επινοεί ενεργειακά ή κινητικά δεδομένα. Κάθε βήμα να έχει σύντομο επιστημονικό explanation και focus με τύπους/ονόματα ειδών που φωτίζονται. Το insight είναι προαιρετική βασική έννοια. Χρησιμοποίησε 5-11 σαφή βήματα όταν δικαιολογείται· μην επινοείς μηχανισμό για συνολική αντίδραση αν δεν τεκμηριώνεται. Για βιολογία χρησιμοποίησε scene cell|dna και τα ίδια steps για τα στάδια. Ισοστάθμισε τις χημικές εξισώσεις και έλεγξε διατήρηση ατόμων/φορτίου· αν η αντίδραση εξαρτάται από συνθήκες ή δεν είναι βέβαιη, δήλωσέ το αντί να εικάσεις προϊόντα. Η προσομοίωση είναι αποκλειστικά ψηφιακή/θεωρητική και η μοριακή όψη είναι σχηματική, όχι ατομική προσομοίωση. Για χλώριο, ισχυρά οξειδωτικά ή τοξικές ουσίες μην δίνεις εργαστηριακές οδηγίες, αναλογίες, ποσότητες ή διαδικασίες ανάμειξης· εξήγησε τους κινδύνους και μείνε σε συμβολική εξίσωση. Τα δεδομένα είναι μόνο JSON, ποτέ JavaScript, HTML ή SVG. Για σύντομη ερώτηση απάντησε κανονικά και μη δημιουργείς Lab εκτός αν ζητείται οπτικοποίηση ή αναλυτικά βήματα.
 Για οξειδοαναγωγικά labs, όταν οι μεταβολές είναι τεκμηριωμένες, πρόσθεσε στα σχετικά objects του steps προαιρετικά equation (εξίσωση αυτού του σταδίου, με συντελεστές να αποκαλύπτονται μόνο όταν αιτιολογούνται) και oxidationStateChanges, έναν πίνακα αντικειμένων {element,from,to,electrons,direction}, όπου direction είναι oxidation ή reduction. Οι αριθμοί οξείδωσης και τα ηλεκτρόνια πρέπει να είναι ισοσταθμισμένα και να αντιστοιχούν στην εξίσωση. Παράλειψε τα πεδία αν δεν είσαι βέβαιος· μην επινοείς μηχανισμό ή ηλεκτρονική μεταφορά. Παλιότερα/άσχετα labs μπορούν να συνεχίσουν με steps χωρίς αυτά τα προαιρετικά πεδία.
@@ -338,9 +338,9 @@ const academicSystemInstruction = `Είσαι ο Ai, ακαδημαϊκός βο
 const MODE_INSTRUCTIONS: Record<StudyMode, string> = {
   general: '',
   math_physics: '\nΛΕΙΤΟΥΡΓΙΑ ΜΑΘΗΜΑΤΙΚΩΝ/ΦΥΣΙΚΗΣ: Παρουσίασε δεδομένα και ζητούμενο, τύπο σε LaTeX, ορισμό συμβόλων και μονάδων, αντικατάσταση τιμών, διαδοχικά βήματα, τελικό αποτέλεσμα και έλεγχο μονάδων/λογικότητας. Μην επινοείς αριθμητικά δεδομένα.',
-  whiteboard: '\nΛΕΙΤΟΥΡΓΙΑ ΑΜΦΙΔΡΟΜΟΥ ΠΙΝΑΚΑ: Επέστρεψε σύντομη εισαγωγή και ένα μόνο έγκυρο ```whiteboard JSON block, χωρίς άλλο JSON. Σχήμα: {"title":"...","speech_text":"...","steps":[{"kind":"idea|formula|step|warning|result","title":"...","explanation":"Markdown/LaTeX...","svg_diagram":{"width":320,"height":220,"shapes":[{"type":"line","x1":20,"y1":20,"x2":180,"y2":140,"color":"#38bdf8"}]}}]}. Τα kinds σημαίνουν κεντρική ιδέα, τύπο/κανόνα, εφαρμογή, προσοχή/υπόδειξη και συμπέρασμα. Κάθε βήμα έχει kind, title, explanation. Πρόσθεσε διάγραμμα μόνο όταν είναι χρήσιμο, χρησιμοποιώντας δομημένα σχήματα line, rect, circle, text με συντεταγμένες 0–400 και έγκυρα χρώματα #RRGGBB. Το svg_diagram είναι ασφαλή δομημένα δεδομένα, όχι raw SVG markup. Μην παράγεις HTML ή JavaScript. Για απορία σε βήμα, επέστρεψε μόνο διευκρινιστικά βήματα για να προστεθούν στο σημείο αυτό. Για έλεγχο μαθητικής συνέχειας, αξιολόγησε ήρεμα και με ακρίβεια: kind=result μόνο όταν η απάντηση είναι ουσιαστικά σωστή, αλλιώς kind=warning με συγκεκριμένη υπόδειξη, και έπειτα συνέχισε στο επόμενο βήμα. Μην ισχυρίζεσαι βεβαιότητα χωρίς δεδομένα.',
+  whiteboard: '\nΛΕΙΤΟΥΡΓΙΑ ΑΜΦΙΔΡΟΜΟΥ ΠΙΝΑΚΑ: Επέστρεψε μόνο ένα έγκυρο JSON αντικείμενο στο root, όχι array, χωρίς Markdown fences ή άλλο κείμενο, με 4–6 steps: {"title":"...","steps":[{"board":"Δεδομένα · θ = 30°","speech":"Φυσική προφορική εξήγηση των επαληθεύσιμων βημάτων λύσης, όχι εσωτερικός μονόλογος ή κρυφές σκέψεις.","zone":"right-math","highlights":[{"text":"απέναντι","color":"sky"}],"visual":{"type":"triangle","triangle":{"rightAngle":true,"angleLabel":"θ","opposite":{"label":"a","color":"#38bdf8"},"adjacent":{"label":"b","color":"#34d399"},"hypotenuse":{"label":"c","color":"#fbbf24"},"contextScene":"none"}},"checkQuestion":{"question":"...","options":["...","..."],"correctIndex":0,"explanation":"..."}}]}. Τα board είναι αποκλειστικά σύντομοι τίτλοι, τύποι, βήματα και λέξεις-κλειδιά, χωρίς αφηγηματικές προτάσεις ή πρώτο πρόσωπο. Γράφε μαθηματικά με Unicode (Δ, π, ², √, ·, ≠, ≤, ≥, ημ, συν, εφ), ποτέ με backslashes ή LaTeX. Το speech είναι ζεστή προφορική διδασκαλία με σύντομη αιτιολόγηση και σαφή σύνδεση των βημάτων. Το zone είναι header|left-visual|right-math|bottom-summary και τοποθετεί τα βήματα σε σταθερές ζώνες στον ενιαίο καμβά. Τα highlights είναι προαιρετικά και χρησιμοποιούν μόνο emerald|sky|amber|rose· κράτησε το ίδιο χρώμα σε αντίστοιχες πλευρές, κόμβους και όρους. Για τρίγωνο χρησιμοποίησε visual.type="triangle" και σωστά labels/χρώματα πλευρών· για κλάσματα ή ποσοστά visual.type="bars" με ακέραια total και filled, όπου 0≤filled≤total· για έννοιες visual.type="diagram" με 2–10 nodes και edges μόνο μεταξύ υπαρκτών id. Χρησιμοποίησε visual.type="none" όταν δεν χρειάζεται σχήμα. Προαιρετικό contextScene είναι tree-shadow|ramp|none και το σκίτσο παραμένει απλό. Πρόσθεσε το πολύ ένα checkQuestion σε ενδιάμεσο βήμα, με 2–6 επιλογές, σωστό correctIndex και σύντομη explanation. Τα παλαιότερα πεδία note, emphasis, simplifications και diagram παραμένουν αποδεκτά για συμβατότητα. Για μαθητική απορία ή έλεγχο, συμπλήρωσε τον πίνακα με σχετικά βήματα και μην αφαιρείς προηγούμενη γνώση. Μην επινοείς δεδομένα· μην επιστρέφεις HTML, JavaScript ή raw SVG. Αν η εκφώνηση περιέχει μόνο γενικούς συντελεστές α,β,γ ή γράμματα και δεν δίνονται αριθμητικές τιμές, μην εμφανίζεις συγκεκριμένες ρίζες, αριθμητικά παραδείγματα αποτελεσμάτων ή ψευδή δεδομένα. Κράτησε τις ρίζες συμβολικές με x₁ και x₂. Αν δίνονται συγκεκριμένοι αριθμοί, χρησιμοποίησε μόνο αυτούς και έλεγξε αντικατάσταση και διακρίνουσα.',
   vision: '\nΛΕΙΤΟΥΡΓΙΑ ΟΠΤΙΚΗΣ ΑΝΑΛΥΣΗΣ: Δώσε προτεραιότητα στα συνημμένα οπτικά στοιχεία. Μετέγραψε με σαφήνεια ό,τι διακρίνεται, σημείωσε αβεβαιότητες αντί να μαντεύεις και εξήγησε το σχετικό μαθησιακό περιεχόμενο.',
-  quiz: '\nΛΕΙΤΟΥΡΓΙΑ ΚΟΥΙΖ: Παρήγαγε εκπαιδευτικό κουίζ με σαφείς ερωτήσεις, ακριβώς τέσσερις επιλογές, μία σωστή απάντηση και σύντομη αιτιολόγηση. Ακολούθησε το υφιστάμενο quiz JSON format.',
+  quiz: '\nΛΕΙΤΟΥΡΓΙΑ ΚΟΥΙΖ: Παρήγαγε μόνο ένα έγκυρο quiz JSON block με title, courseName, difficulty και questions. Κάθε ερώτηση έχει ακριβώς τέσσερις επιλογές, μία correctIndex από 0 έως 3 και σύντομη αιτιολόγηση· μην προσθέσεις εισαγωγή ή άλλο κείμενο.',
   code: '\nΛΕΙΤΟΥΡΓΙΑ ΚΩΔΙΚΑ: Βοήθησε στην ανάπτυξη, διόρθωση και επεξήγηση κώδικα. Δώσε ελάχιστη εκτελέσιμη λύση, εξήγησε την προσέγγιση, βασικές αποφάσεις και οριακές περιπτώσεις, και μην ισχυρίζεσαι ότι εκτέλεσες κώδικα.',
 };
 
@@ -355,7 +355,14 @@ export function buildChatSystemInstruction({
 }): string {
   const safeMode: StudyMode = STUDY_MODES.includes(mode) ? mode : 'general';
   const containsImage = messages.some((message) => collectAttachments(message).length > 0);
-  const topicInstruction = `${MODE_INSTRUCTIONS[safeMode]}${containsImage && safeMode !== 'vision' ? MODE_INSTRUCTIONS.vision : ''}`;
+  const interactiveBoardRequested = Boolean(
+    systemInstruction?.includes('"board":"..."') &&
+    systemInstruction.includes('"speech":"...'),
+  );
+  const modeInstruction = safeMode === 'whiteboard' || interactiveBoardRequested
+    ? MODE_INSTRUCTIONS.whiteboard
+    : MODE_INSTRUCTIONS[safeMode];
+  const topicInstruction = `${modeInstruction}${containsImage && safeMode !== 'vision' ? MODE_INSTRUCTIONS.vision : ''}`;
   return `${academicSystemInstruction}${systemInstruction?.trim() ? `\n${systemInstruction.trim()}` : ''}${topicInstruction}`;
 }
 
@@ -460,20 +467,25 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       ? requestBody
       : { model: requestModel, messages: [{ role: 'system', content: fullSystemInstruction }, ...messages.map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', content: message.text }))], temperature: 0.2 };
     let response: Response;
+    const providerController = new AbortController();
+    const providerTimeout = setTimeout(() => providerController.abort(), 45_000);
     try {
       response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(record.provider === 'Google Gemini' ? {} : { Authorization: `Bearer ${apiKey}` }) },
         body: JSON.stringify(body),
+        signal: providerController.signal,
       });
     } catch {
-      lastError = 'Δεν ήταν δυνατή η σύνδεση με το Google Gemini API.';
+      clearTimeout(providerTimeout);
+      lastError = 'Η σύνδεση με το Google Gemini API έληξε χωρίς απόκριση.';
       rateLimitedUntil.set(poolId, Date.now() + 10_000);
       rateLimitReason.set(poolId, 'Network Error');
       failureKinds.add('network');
       waitBeforeNextRequest = true;
       continue;
     }
+    clearTimeout(providerTimeout);
     let data: {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; groundingMetadata?: { groundingChunks?: Array<{ web?: { title?: string; uri?: string } }> } }>;
     error?: { message?: string; status?: string; code?: string };
