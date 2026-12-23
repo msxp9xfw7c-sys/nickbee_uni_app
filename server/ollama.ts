@@ -1,4 +1,4 @@
-import { buildChatSystemInstruction, type ChatMessage, type StudyMode } from './gemini';
+import { boardRequestedFor, buildChatSystemInstruction, type ChatMessage, type StudyMode } from './gemini';
 
 export const OLLAMA_MODEL_ID = 'ollama:gemma3:4b';
 const OLLAMA_MODEL_NAME = 'gemma3:4b';
@@ -8,6 +8,10 @@ export const OLLAMA_MODEL_IDS: Record<string, string> = {
 };
 const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
 const OLLAMA_REQUEST_TIMEOUT_MS = 120_000;
+// The board system instruction is long, so the default 2048 context cuts it off.
+const OLLAMA_NUM_CTX = Number(process.env.OLLAMA_NUM_CTX || 8192);
+const OLLAMA_NUM_PREDICT = Number(process.env.OLLAMA_NUM_PREDICT || 2048);
+const OLLAMA_KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE || '30m';
 
 interface OllamaMessage {
   role: 'system' | 'user' | 'assistant';
@@ -82,13 +86,26 @@ export async function executeOllamaTurn({
     ? model
     : OLLAMA_MODEL_ID;
   const ollamaModelName = OLLAMA_MODEL_IDS[requestedModel] || OLLAMA_MODEL_NAME;
+  const boardRequested = boardRequestedFor(systemInstruction);
 
   let response: Response;
   try {
     response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: ollamaModelName, messages: requestMessages, stream: false }),
+      body: JSON.stringify({
+        model: ollamaModelName,
+        messages: requestMessages,
+        stream: false,
+        // Ollama grammar keeps the board answer valid JSON. Without it the small model writes prose.
+        ...(boardRequested ? { format: 'json' } : {}),
+        keep_alive: OLLAMA_KEEP_ALIVE,
+        options: {
+          temperature: boardRequested ? 0.4 : 0.7,
+          num_ctx: OLLAMA_NUM_CTX,
+          num_predict: OLLAMA_NUM_PREDICT,
+        },
+      }),
       signal: AbortSignal.timeout(OLLAMA_REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
@@ -121,6 +138,9 @@ export async function executeOllamaTurn({
   const text = data.message?.content;
   if (typeof text !== 'string') {
     throw new Error('Το Ollama επέστρεψε απάντηση χωρίς έγκυρο κείμενο.');
+  }
+  if (!text.trim()) {
+    throw new Error('Το Ollama επέστρεψε κενή απάντηση. Δοκίμασε ξανά.');
   }
 
   return {

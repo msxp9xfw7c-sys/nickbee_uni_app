@@ -166,6 +166,22 @@ function getUserPrompt(message: ChatMessage): string {
   return message.internalPrompt || message.text;
 }
 
+// True for raw or cut JSON. Such text is not a message for the user.
+function looksLikeRawBoardJson(text: string): boolean {
+  return /^\s*[[{]/.test(text) || /"(?:title|steps|board|speech)"\s*:/.test(text);
+}
+
+function boardFailureMessage(lang: 'el' | 'en', localModel: boolean) {
+  return {
+    headline: localModel
+      ? (lang === 'el' ? 'Το τοπικό μοντέλο δεν έδωσε έγκυρο πίνακα.' : 'The local model did not return a valid whiteboard.')
+      : (lang === 'el' ? 'Η απάντηση δεν είχε έγκυρη δομή διαδραστικού πίνακα.' : 'The response did not contain a valid interactive whiteboard structure.'),
+    detail: lang === 'el'
+      ? "Η απάντηση κόπηκε ή δεν είχε τη μορφή title + steps. Γι' αυτό δεν εμφανίζεται μισός πίνακας."
+      : 'The answer was cut off or did not have the title + steps form. A half board is not shown.',
+  };
+}
+
 function formatResponseDuration(durationMs: number, lang: 'el' | 'en'): string {
   const totalSeconds = Math.max(0, durationMs / 1000);
   if (totalSeconds < 60) {
@@ -277,7 +293,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       return { id, title, stepIndex: index, totalSteps, board: step.board, speech: step.speech };
     });
   }, []);
-  const parsedMessages = new Map(messages.flatMap((msg, messageIndex) => {
+  // Keep memoized: a new board object restarts whiteboard playback.
+  const parsedMessages = React.useMemo(() => new Map(messages.flatMap((msg, messageIndex) => {
     if (msg.role !== 'model') return [];
     const previousUser = messages.slice(0, messageIndex).reverse().find((message) => message.role === 'user');
     const forceInteractiveBoard = previousUser?.requestMode === 'interactive_board' || previousUser?.requestMode === 'whiteboard';
@@ -285,7 +302,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       quizData: extractQuizData(msg.text),
       studyData: extractStudyData(msg.text, forceInteractiveBoard),
     }] as const];
-  }));
+  })), [messages]);
 
   const generatedStudyItems = messages.flatMap((msg) => {
     if (msg.role !== 'model') return [];
@@ -299,20 +316,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const requestedInteractiveBoard = previousUser?.requestMode === 'interactive_board' || previousUser?.requestMode === 'whiteboard';
     const interactiveWhiteboard = study.interactiveWhiteboard;
     if (requestedInteractiveBoard && !interactiveWhiteboard) {
+      const failureText = study.cleanedText.trim();
+      // Cut or raw JSON is not readable text. Show only the clear message.
+      const readableFailure = Boolean(failureText) && !looksLikeRawBoardJson(failureText);
+      const failure = boardFailureMessage(lang, selectedModel.startsWith('ollama:'));
       return [{
         id: msg.id,
         label: lang === 'el' ? 'Πίνακας' : 'Whiteboard',
         title: lang === 'el' ? 'Ο πίνακας δεν δημιουργήθηκε' : 'Whiteboard was not generated',
         content: (
           <div className="rounded-xl border border-amber-400/30 bg-amber-950/20 p-4 text-sm text-amber-100">
-            <p className="font-bold">
-              {lang === 'el'
-                ? 'Η απάντηση δεν είχε έγκυρη δομή διαδραστικού πίνακα.'
-                : 'The response did not contain a valid interactive whiteboard structure.'}
-            </p>
-            {study.cleanedText.trim() && (
+            <p className="font-bold">{failure.headline}</p>
+            <p className="mt-2 text-xs leading-5 text-amber-200/80">{failure.detail}</p>
+            {readableFailure && (
               <div className="markdown-body mt-3 rounded-lg border border-white/10 bg-black/25 p-3 text-sm leading-6 text-slate-100">
-                <MarkdownContent>{study.cleanedText}</MarkdownContent>
+                <MarkdownContent>{failureText}</MarkdownContent>
               </div>
             )}
             <button
@@ -799,6 +817,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             : undefined;
           const requestedLab = Boolean(previousUser && isInteractiveLabRequest(getUserPrompt(previousUser)));
           const requestedLabWithoutData = requestedLab && !studyData.labJson;
+          const requestedBoard = Boolean(previousUser?.requestMode === 'interactive_board' || previousUser?.requestMode === 'whiteboard');
+          const requestedBoardFailed = !isUser && requestedBoard && !studyData.interactiveWhiteboard;
+          const boardFailure = boardFailureMessage(lang, selectedModel.startsWith('ollama:'));
           const requestedLabText = msg.text
             .replace(/```(?:lab|json|flashcards|flashcard|quiz|socratic|fillblanks|exam|conceptmap|concept-map|map|whiteboard)\s*[\s\S]*?```/gi, '')
             .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
@@ -814,6 +835,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 ? '⚠️ Ζητήθηκε πρόβλεψη αντίδρασης, αλλά η απάντηση δεν περιείχε έγκυρο μοντέλο εργαστηρίου. Η απάντηση εμφανίζεται στην καρτέλα με δυνατότητα επανάληψης.'
                 : '⚠️ A reaction prediction was requested, but the response did not contain a valid lab model. The response is available in the study tab with a retry option.'
               : requestedLabText
+            : requestedBoardFailed
+            ? `⚠️ ${boardFailure.headline} ${boardFailure.detail}`
             : quizData.quiz ? '' : studyData.cleanedText.replaceAll(CHEMISTRY_REACTION_REQUEST_MARKER, '').trim();
           const quiz = requestedLab ? null : quizData.quiz;
           const { session, fillQuiz, exam, conceptMap, lab, labJson, mermaidCode, whiteboard, interactiveWhiteboard } = studyData;

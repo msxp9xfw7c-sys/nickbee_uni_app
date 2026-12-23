@@ -52,6 +52,9 @@ const INTERACTIVE_WHITEBOARD_INSTRUCTION = `
 Μην επινοείς δεδομένα. Χρησιμοποίησε καθιερωμένη ελληνική ορολογία.
 ΑΠΑΓΟΡΕΥΣΗ ΕΠΙΝΟΗΣΗΣ: Αν η εκφώνηση περιέχει μόνο γενικούς συντελεστές α,β,γ ή γράμματα και δεν δίνονται αριθμητικές τιμές, μην εμφανίζεις συγκεκριμένες ρίζες, αριθμητικά παραδείγματα αποτελεσμάτων ή ψευδή δεδομένα. Κράτησε τις ρίζες συμβολικές με x₁ και x₂. Αν δίνονται συγκεκριμένοι αριθμοί, χρησιμοποίησε μόνο αυτούς και έλεγξε αντικατάσταση και διακρίνουσα.`;
 
+// Backstop only. The server stops every model call itself; board answers may need more than a minute.
+const CHAT_JOB_TIMEOUT_MS = 240_000;
+
 async function requestChat(payload: Record<string, unknown>): Promise<ChatResponse> {
   const createResponse = await fetch('/api/chat/jobs', {
     method: 'POST',
@@ -63,12 +66,9 @@ async function requestChat(payload: Record<string, unknown>): Promise<ChatRespon
     throw new Error(created.error || 'Chat request failed');
   }
 
-  const pollingStartedAt = Date.now();
-  while (true) {
+  const deadline = Date.now() + CHAT_JOB_TIMEOUT_MS;
+  while (Date.now() < deadline) {
     await new Promise((resolve) => window.setTimeout(resolve, 1500));
-    if (Date.now() - pollingStartedAt > 75_000) {
-      throw new Error('Η AI ανάλυση έληξε χωρίς απόκριση. Δοκίμασε ξανά ή άλλαξε API key.');
-    }
     const response = await fetch(`/api/chat/jobs/${encodeURIComponent(created.jobId)}`);
     const job = await response.json() as {
       status?: 'pending' | 'completed' | 'failed';
@@ -80,6 +80,7 @@ async function requestChat(payload: Record<string, unknown>): Promise<ChatRespon
     if (job.status === 'completed' && job.result) return { ...job.result, durationMs: job.durationMs };
     if (job.status === 'failed') throw new Error(job.error || 'Chat request failed');
   }
+  throw new Error('Η AI ανάλυση έληξε χωρίς απόκριση. Δοκίμασε ξανά ή άλλαξε API key.');
 }
 
 export default function App() {

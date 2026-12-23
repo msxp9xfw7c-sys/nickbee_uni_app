@@ -33,15 +33,50 @@ const MODE_KEY_NUMBERS: Record<StudyMode, number> = {
   quiz: 5,
   code: 6,
 };
-const VALID_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'] as const;
+const VALID_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const;
 const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
-const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+// Fastest model that answered reliably in testing (about 1.5s for a board).
+const FAST_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GEMINI_KEYS_FILE = path.join(VAULT_DIR_PATH, 'gemini-keys.enc');
 
 function waitForRetry(attempt: number): Promise<void> {
-  const delayMs = Math.min(800 * 2 ** attempt, 2500) + Math.random() * 250;
+  const delayMs = Math.min(350 * 2 ** attempt, 1200) + Math.random() * 150;
   return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+const BOARD_REPAIR_PROMPT = 'Η προηγούμενη απάντηση δεν ήταν έγκυρο JSON. Επέστρεψε μόνο το έγκυρο JSON αντικείμενο με title και steps, χωρίς άλλο κείμενο.';
+
+export function normalizeBoardJsonText(text: string): string | null {
+  if (!text) return null;
+  const withoutFences = text.replace(/```(?:json|whiteboard)?/gi, '');
+  const start = withoutFences.indexOf('{');
+  const end = withoutFences.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(withoutFences.slice(start, end + 1)) as { steps?: unknown };
+    if (!Array.isArray(parsed.steps) || parsed.steps.length === 0) return null;
+    return JSON.stringify(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export function boardRequestedFor(systemInstruction?: string): boolean {
+  return Boolean(systemInstruction?.includes('"board":"..."') && systemInstruction.includes('"speech":"...'));
+}
+
+function buildGenerationConfig(model: string, boardRequested: boolean, allowJsonMode: boolean, allowThinkingControl: boolean): Record<string, unknown> {
+  const config: Record<string, unknown> = {
+    temperature: boardRequested ? 0.4 : 0.7,
+    maxOutputTokens: boardRequested ? 4096 : 8192,
+  };
+  if (boardRequested && allowJsonMode) config.responseMimeType = 'application/json';
+  // Gemini 3 models think by default. A board only needs the final steps, so keep thinking short.
+  if (boardRequested && allowThinkingControl && /^gemini-3\.[5-9]/.test(model)) {
+    config.thinkingConfig = { thinkingLevel: 'low' };
+  }
+  return config;
 }
 
 function sanitizePlainTextMath(text: string): string {
@@ -415,21 +450,23 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
   };
   if (useSearchGrounding) requestBody.tools = [{ google_search: {} }];
 
+  const boardRequested = safeMode === 'whiteboard' || boardRequestedFor(systemInstruction);
+  const primaryModel = modelOverride || selectedModel || DEFAULT_GEMINI_MODEL;
+  // The board starts on the fast model, because the heavy models are slow and often at quota.
+  const modelOrder = [...new Set(boardRequested ? [FAST_GEMINI_MODEL, primaryModel] : [primaryModel, FAST_GEMINI_MODEL])];
+  let allowJsonMode = true;
+  let allowThinkingControl = true;
+  let boardRepairRequested = false;
+
   let lastError = 'Δεν ήταν δυνατή η σύνδεση με το Google Gemini API.';
   let retryAttempt = 0;
   let waitBeforeNextRequest = false;
-  let sawHighDemand = false;
   const failureKinds = new Set<'high-demand' | 'rate-limit' | 'network' | 'configuration' | 'api-error'>();
 
-  for (let modelPass = 0; modelPass < 2; modelPass += 1) {
-    if (modelPass === 1 && (modelOverride || !sawHighDemand)) break;
+  for (const requestModel of modelOrder) {
     for (const keyIndex of requestOrder) {
       const apiKey = records[keyIndex].key;
       const record = records[keyIndex];
-      const primaryModel = modelOverride || (record.environmentOnly ? DEFAULT_GEMINI_MODEL : record.model || selectedModel);
-      const requestModel = modelPass === 1 && record.provider === 'Google Gemini'
-        ? FALLBACK_GEMINI_MODEL
-        : primaryModel;
       const poolId = quotaPoolId({ ...record, model: requestModel });
       const limitedUntil = rateLimitedUntil.get(poolId) || 0;
       const usage = getPoolUsage(poolId);
@@ -437,7 +474,6 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
         const reason = rateLimitReason.get(poolId) || 'RPM limit';
         lastError = `${record.label}: ${reason} μέχρι ${new Date(limitedUntil).toISOString()}.`;
         if (reason === 'High Demand') {
-          sawHighDemand = true;
           failureKinds.add('high-demand');
         } else if (reason === 'RPM limit' || reason === 'Daily Quota') {
           failureKinds.add('rate-limit');
@@ -464,11 +500,11 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       ? `${GEMINI_API_URL}/${encodeURIComponent(requestModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
       : `${record.baseUrl.replace(/\/$/, '')}/chat/completions`;
     const body = record.provider === 'Google Gemini'
-      ? requestBody
-      : { model: requestModel, messages: [{ role: 'system', content: fullSystemInstruction }, ...messages.map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', content: message.text }))], temperature: 0.2 };
+      ? { ...requestBody, generationConfig: buildGenerationConfig(requestModel, boardRequested, allowJsonMode, allowThinkingControl) }
+      : { model: record.model || requestModel, messages: [{ role: 'system', content: fullSystemInstruction }, ...messages.map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', content: message.text }))], temperature: 0.2 };
     let response: Response;
     const providerController = new AbortController();
-    const providerTimeout = setTimeout(() => providerController.abort(), 45_000);
+    const providerTimeout = setTimeout(() => providerController.abort(), 40_000);
     try {
       response = await fetch(endpoint, {
         method: 'POST',
@@ -503,14 +539,12 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       const errorCode = data.error?.status || data.error?.code;
       const isHighDemand = response.status === 503 || /high demand/i.test(lastError);
       if (isHighDemand) {
-        sawHighDemand = true;
         failureKinds.add('high-demand');
         if (response.status === 429 || errorCode === 'RESOURCE_EXHAUSTED') failureKinds.add('rate-limit');
         const retryAfter = Number(response.headers.get('retry-after'));
-        const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 10_000;
+        const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 5_000;
         rateLimitedUntil.set(poolId, Date.now() + cooldownMs);
         rateLimitReason.set(poolId, 'High Demand');
-        waitBeforeNextRequest = true;
         continue;
       }
       if (response.status === 429 || errorCode === 'RESOURCE_EXHAUSTED') {
@@ -519,12 +553,17 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
         rateLimitedUntil.set(poolId, Date.now() + cooldownMs);
         rateLimitReason.set(poolId, /quota|resource exhausted/i.test(lastError) ? 'Daily Quota' : 'RPM limit');
         failureKinds.add('rate-limit');
-        waitBeforeNextRequest = true;
+        continue;
+      }
+      if (response.status === 400 && boardRequested && (allowJsonMode || allowThinkingControl) && /mime|json|thinking|generation/i.test(lastError)) {
+        // The model rejected the JSON or thinking setting. Drop it and try the same key again.
+        allowJsonMode = false;
+        allowThinkingControl = false;
         continue;
       }
       if (response.status === 408 || response.status >= 500) {
         const retryAfter = Number(response.headers.get('retry-after'));
-        const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 10_000;
+        const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 5_000;
         rateLimitedUntil.set(poolId, Date.now() + cooldownMs);
         rateLimitReason.set(poolId, 'Service Busy');
         failureKinds.add('network');
@@ -545,16 +584,33 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       failureKinds.add('api-error');
       throw new Error(`Σφάλμα κλήσης ή ρυθμίσεων Gemini: ${lastError}`);
     }
+    const candidate = data.candidates?.[0];
+    const rawText = sanitizePlainTextMath(record.provider === 'Google Gemini'
+      ? candidate?.content?.parts?.map((part) => part.text || '').join('') || ''
+      : (data as any).choices?.[0]?.message?.content || '');
+    const boardText = boardRequested ? normalizeBoardJsonText(rawText) : null;
+    if (boardRequested && !boardText && !boardRepairRequested) {
+      // The model answered with Markdown or broken JSON. Ask once for the plain JSON again.
+      boardRepairRequested = true;
+      allowJsonMode = true;
+      allowThinkingControl = false;
+      contents.length = 0;
+      contents.push(...normalizeMessages([...messages]));
+      if (rawText) contents.push({ role: 'model', parts: [{ text: rawText.slice(0, 4000) }] });
+      contents.push({ role: 'user', parts: [{ text: BOARD_REPAIR_PROMPT }] });
+      lastError = 'Η απάντηση του πίνακα δεν ήταν έγκυρο JSON. Έγινε νέα προσπάθεια.';
+      failureKinds.add('api-error');
+      continue;
+    }
     records[keyIndex].lastUsedAt = new Date().toISOString();
     if (!apiKeyId) activeApiIndex = keyIndex;
     saveGeminiKeys(records);
-    const candidate = data.candidates?.[0];
     const groundingSources = (candidate?.groundingMetadata?.groundingChunks || [])
       .map((chunk) => chunk.web)
       .filter((source): source is { title?: string; uri?: string } => Boolean(source?.uri))
       .map((source) => ({ title: source.title || source.uri || 'Google source', url: source.uri || '' }));
     return {
-      text: sanitizePlainTextMath(record.provider === 'Google Gemini' ? candidate?.content?.parts?.map((part) => part.text || '').join('') || '' : (data as any).choices?.[0]?.message?.content || ''),
+      text: boardText ?? rawText,
       modelUsed: requestModel,
       apiKeyFingerprint: keyFingerprint(apiKey),
       apiIndex: keyIndex,

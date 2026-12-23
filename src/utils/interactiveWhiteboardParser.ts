@@ -561,12 +561,23 @@ function readJsonLikeStringField(source: string, key: string, start: number, end
     value += character;
     cursor += 1;
   }
-  return value.trim() || null;
+  // No closing quote: the answer was cut off in the middle of the string.
+  return null;
+}
+
+function hasClosedStepsArray(text: string): boolean {
+  const openBraces = (text.match(/{/g) || []).length;
+  const closeBraces = (text.match(/}/g) || []).length;
+  const openBrackets = (text.match(/\[/g) || []).length;
+  const closeBrackets = (text.match(/]/g) || []).length;
+  return openBraces === closeBraces && openBrackets === closeBrackets;
 }
 
 function extractJsonLikeBoard(text: string): InteractiveWhiteboardData | null {
   const stepsIndex = text.indexOf('"steps"');
   if (stepsIndex < 0) return null;
+  // A cut answer looks like JSON, but it has no closing brackets and gives a broken board.
+  if (!hasClosedStepsArray(text)) return null;
 
   const boardMarkers = [...text.slice(stepsIndex).matchAll(/"board"\s*:/g)]
     .map((match) => ({ index: stepsIndex + (match.index || 0) }));
@@ -586,7 +597,8 @@ function extractJsonLikeBoard(text: string): InteractiveWhiteboardData | null {
       zone: index === 0 ? 'header' : index === boardMarkers.length - 1 ? 'bottom-summary' : index % 2 ? 'left-visual' : 'right-math',
     }];
   });
-  if (steps.length === 0) return null;
+  // One step means the answer stopped early. Do not show a half-made board.
+  if (steps.length < 2) return null;
 
   const title = readJsonLikeStringField(text, 'title', 0, stepsIndex) || 'Διαδραστικός πίνακας';
   return { title, steps: steps.slice(0, 6) };

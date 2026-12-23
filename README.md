@@ -22,7 +22,7 @@ ollama pull gemma3:4b
 ollama serve
 ```
 
-In the chat model selector choose **Τοπικό Ollama · gemma3:4b**. The server calls Ollama's non-streaming chat API at `http://localhost:11434`; set `OLLAMA_BASE_URL` only if Ollama listens at another address. Gemini remains available and continues to use its existing API keys. Ollama does not provide Google Search grounding, so disable that option while using the local model.
+In the chat model selector choose **Τοπικό Ollama · gemma3:4b**. The server calls Ollama's non-streaming chat API at `http://localhost:11434`; set `OLLAMA_BASE_URL` only if Ollama listens at another address. Gemini remains available and continues to use its existing API keys. Ollama does not provide Google Search grounding, so disable that option while using the local model. For the board, the server sends `format: "json"` and a larger context, so the model returns complete JSON. You can change it with `OLLAMA_NUM_CTX` (default 8192), `OLLAMA_NUM_PREDICT` (default 2048) and `OLLAMA_KEEP_ALIVE` (default 30m).
 
 ## Render deployment
 
@@ -55,6 +55,14 @@ The whiteboard output uses a strict `whiteboard` JSON code block with color-code
 
 No extra frontend packages are required. The app already uses browser-native speech recognition/speech synthesis where supported, local browser storage for notes and Vite/Express for the application.
 
+## Secret key and vault
+
+`secret.key` encrypts the app vault (`.enc` files: stored API keys and session logs). It is a local secret and is **not** in the repository. The server creates a new key on first start if the file is missing. To use existing `.enc` files, download your old key from the backup and upload it again in the vault panel, or place the file next to `server.ts` before start.
+
+`secret.key`, `vault/`, and `*.enc` are in `.gitignore`. Keep a private backup of your key. If you lose it, the existing `.enc` files cannot be decrypted.
+
+If the key was ever committed, treat it as public: generate a new key in the vault panel, then re-add your API keys.
+
 ## Privacy notes
 
-Study mode is sent as a small validated value with the chat request. Provider credentials remain server-side. Local notes are saved in this browser's `localStorage`; they are not sent to the server unless copied into a chat message. Voice input/output depends on browser support and permissions. Camera capture uses the browser's file input and requires the device/browser to support capture.
+Study mode is sent as a small validated value with the chat request. Provider credentials remain server-side. The vault directory holds encrypted files and stays outside Git. Local notes are saved in this browser's `localStorage`; they are not sent to the server unless copied into a chat message. Voice input/output depends on browser support and permissions. Camera capture uses the browser's file input and requires the device/browser to support capture.
