@@ -1,4 +1,4 @@
-import { buildChatSystemInstruction, type ChatMessage, type StudyMode } from './gemini';
+import { buildChatSystemInstruction, LOCAL_WHITEBOARD_INSTRUCTION, type ChatMessage, type StudyMode } from './gemini';
 
 export const OLLAMA_MODEL_ID = 'ollama:gemma3:4b';
 const OLLAMA_MODEL_NAME = 'gemma3:4b';
@@ -18,47 +18,14 @@ const WHITEBOARD_JSON_SCHEMA = {
     title: { type: 'string' },
     steps: {
       type: 'array',
-      minItems: 1,
-      maxItems: 6,
+      minItems: 4,
+      maxItems: 4,
       items: {
         type: 'object',
         properties: {
           label: { type: 'string' },
           board: { type: 'string' },
           note: { type: 'string' },
-          highlights: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                text: { type: 'string' },
-                color: { type: 'string', enum: ['emerald', 'sky', 'amber', 'rose'] },
-              },
-              required: ['text', 'color'],
-            },
-          },
-          visual: { type: 'object' },
-          checkQuestion: {
-            type: 'object',
-            properties: {
-              question: { type: 'string' },
-              options: { type: 'array', items: { type: 'string' } },
-              correctIndex: { type: 'integer' },
-              explanation: { type: 'string' },
-              retryExplanation: { type: 'string' },
-              retryQuestion: {
-                type: 'object',
-                properties: {
-                  question: { type: 'string' },
-                  options: { type: 'array', items: { type: 'string' } },
-                  correctIndex: { type: 'integer' },
-                  explanation: { type: 'string' },
-                },
-                required: ['question', 'options', 'correctIndex'],
-              },
-            },
-            required: ['question', 'options', 'correctIndex'],
-          },
         },
         required: ['label', 'board', 'note'],
       },
@@ -291,7 +258,12 @@ export async function executeOllamaTurn({
   );
   const effectiveMode: StudyMode = isWhiteboardMode ? 'whiteboard' : mode;
   const requestMessages: OllamaMessage[] = [
-    { role: 'system', content: buildChatSystemInstruction({ messages, systemInstruction, mode: effectiveMode, compact: true }) },
+    {
+      role: 'system',
+      content: isWhiteboardMode
+        ? LOCAL_WHITEBOARD_INSTRUCTION
+        : buildChatSystemInstruction({ messages, systemInstruction, mode: effectiveMode, compact: true }),
+    },
     ...contents,
   ];
 
@@ -364,7 +336,7 @@ export async function executeOllamaTurn({
     const boardJson = extractWhiteboardJsonText(text);
     if (!boardJson) {
       const retryMessages: OllamaMessage[] = [
-        { role: 'system', content: buildChatSystemInstruction({ messages, systemInstruction, mode: 'whiteboard', compact: true }) },
+        { role: 'system', content: LOCAL_WHITEBOARD_INSTRUCTION },
         contents[contents.length - 1],
         { role: 'user', content: WHITEBOARD_RETRY_PROMPT },
       ];
