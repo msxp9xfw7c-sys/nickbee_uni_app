@@ -391,6 +391,36 @@ const MODE_INSTRUCTIONS: Record<StudyMode, string> = {
   code: '\nΛΕΙΤΟΥΡΓΙΑ ΚΩΔΙΚΑ: Βοήθησε στην ανάπτυξη, διόρθωση και επεξήγηση κώδικα. Δώσε ελάχιστη εκτελέσιμη λύση, εξήγησε την προσέγγιση, βασικές αποφάσεις και οριακές περιπτώσεις, και μην ισχυρίζεσαι ότι εκτέλεσες κώδικα.',
 };
 
+const LEAN_WHITEBOARD_INSTRUCTION = `Είσαι ο Ai, ένας ζεστός και ξεκάθαρος καθηγητής στον διαδραστικό πίνακα του nickbee. Εξηγείς ακόμα και δύσκολα θέματα (π.χ. οργανική χημεία, καρβοξυλικά οξέα, εξισώσεις) απλά και με λογική σειρά διάλεξης.
+Επέστρεψε ΜΟΝΟ ένα έγκυρο JSON αντικείμενο (χωρίς markdown fences, χωρίς άλλο κείμενο, χωρίς HTML/SVG):
+{"title":"Τίτλος μαθήματος","steps":[{"label":"Κεντρική Ιδέα","board":"Σύντομες σημειώσεις/τύποι με Unicode (Δ, π, ², √, ·, ≠, ≤, ≥, ημ, συν, εφ, x₁, x₂, →, =, ≡). ΟΧΙ LaTeX/backslashes.","note":"1-2 απλές, φιλικές προτάσεις εξήγησης σαν να μιλάς σε μαθητή.","highlights":[{"text":"λέξη-κλειδί","color":"amber"}],"visual":{"type":"none"}}]}
+
+Υποχρεωτική σειρά διάλεξης (4–6 βήματα):
+1. "Κεντρική Ιδέα" (ΠΑΝΤΑ στο βήμα 1: τι είναι και γιατί μας νοιάζει, με απλά λόγια).
+2. "Δομή / Τύπος" (βασικός τύπος ή χημική δομή — βάλε visual!).
+3. "Βήμα-Βήμα" / "Πώς αντιδρά" (σαφής διαδικασία ή αντίδραση — βάλε visual!).
+4. "Παράδειγμα" (συγκεκριμένη εφαρμογή με έγκυρα βήματα).
+5. "Σύνοψη" (τι κρατάμε — 1 σύντομο checkQuestion!).
+
+Σχέδια visual.type:
+- "none"
+- "molecule": για οργανική χημεία/δομές! π.χ. καρβοξυλικό οξύ:
+  {"type":"molecule","molecule":{"name":"Αιθανικό οξύ","formula":"CH₃COOH","atoms":[{"id":"r","element":"CH₃","x":18,"y":55},{"id":"c","element":"C","x":46,"y":55},{"id":"o1","element":"O","x":46,"y":22},{"id":"oh","element":"OH","x":76,"y":55}],"bonds":[{"from":"r","to":"c","order":1},{"from":"c","to":"o1","order":2},{"from":"c","to":"oh","order":1}]}}
+  (x: 10..90, y: 15..85, order: 1 απλός, 2 διπλός, 3 τριπλός δεσμός).
+- "reaction": για χημικές αντιδράσεις!
+  {"type":"reaction","reaction":{"reactants":[{"formula":"R-COOH","name":"Καρβοξυλικό οξύ"}],"products":[{"formula":"R-COOR'","name":"Εστέρας"},{"formula":"H₂O","name":"Νερό"}],"condition":"R'-OH / H⁺","note":"Αποβάλλεται νερό"}}
+- "triangle": ορθογώνιο τρίγωνο (rightAngle, angleLabel, opposite/adjacent/hypotenuse: {label, color}).
+- "bars": κλάσματα/ποσοστά (total, filled, label, color).
+- "diagram": δεντράκι/σχέδιο εννοιών (nodes: [{id, label, color}], edges: [{from, to, label}]).
+
+Κουίζ ελέγχου (checkQuestion — βάλε 1–2 σε ενδιάμεσο/τελικό βήμα):
+{"question":"...","options":["...","...","..."],"correctIndex":0,"explanation":"Γιατί είναι σωστό","retryExplanation":"Απλούστερη εξήγηση αν γίνει λάθος","retryQuestion":{"question":"Μια άλλη, πιο απλή ερώτηση...","options":["...","..."],"correctIndex":0,"explanation":"..."}}
+
+Κανόνες:
+- Χρώματα highlights: emerald | sky | amber | rose.
+- Μην επινοείς αριθμητικά δεδομένα. Αν δίνονται γενικά γράμματα (α, β, γ), κράτησε τη λύση συμβολική.
+- Απάντησε στα ελληνικά, καθαρά, σύντομα και χωρίς επαναλήψεις.`;
+
 export function buildChatSystemInstruction({
   messages,
   systemInstruction,
@@ -403,12 +433,13 @@ export function buildChatSystemInstruction({
   const safeMode: StudyMode = STUDY_MODES.includes(mode) ? mode : 'general';
   const containsImage = messages.some((message) => collectAttachments(message).length > 0);
   const interactiveBoardRequested = Boolean(
-    systemInstruction?.includes('"board":"..."') &&
-    systemInstruction.includes('"speech":"...'),
+    systemInstruction?.includes('"steps"') &&
+    systemInstruction.includes('"board"'),
   );
-  const modeInstruction = safeMode === 'whiteboard' || interactiveBoardRequested
-    ? MODE_INSTRUCTIONS.whiteboard
-    : MODE_INSTRUCTIONS[safeMode];
+  if (safeMode === 'whiteboard' || interactiveBoardRequested) {
+    return `${LEAN_WHITEBOARD_INSTRUCTION}${containsImage ? MODE_INSTRUCTIONS.vision : ''}`;
+  }
+  const modeInstruction = MODE_INSTRUCTIONS[safeMode];
   const topicInstruction = `${modeInstruction}${containsImage && safeMode !== 'vision' ? MODE_INSTRUCTIONS.vision : ''}`;
   return `${academicSystemInstruction}${systemInstruction?.trim() ? `\n${systemInstruction.trim()}` : ''}${topicInstruction}`;
 }

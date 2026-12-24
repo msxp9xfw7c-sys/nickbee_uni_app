@@ -42,18 +42,13 @@ interface ChatResponse {
 }
 
 const INTERACTIVE_WHITEBOARD_INSTRUCTION = `
-Για κάθε θέμα, δημιούργησε 4–6 διδακτικά βήματα και επέστρεψε μόνο ένα έγκυρο JSON αντικείμενο στο root, χωρίς array στο root, χωρίς Markdown fences ή άλλο κείμενο. Η μορφή είναι {"title":"Τίτλος","steps":[{"board":"...","speech":"..."}, ...]}. Κάθε βήμα έχει υποχρεωτικά τα πεδία board και speech, και μπορεί να έχει zone, highlights, visual, checkQuestion, note, emphasis και simplifications.
-
-- Το board προορίζεται αποκλειστικά για ορατές σημειώσεις: σύντομες επικεφαλίδες, λέξεις-κλειδιά, δεδομένα, τύπους και μικρά βήματα λύσης. Ποτέ αφηγηματικές προτάσεις ή εξηγήσεις σε παραγράφους.
-- Το speech είναι η φυσική προφορική διδασκαλία του καθηγητή και δεν πρέπει να αντιγράφεται στο board ή στο note.
-- Γράφε μαθηματικά στο board μόνο με Unicode σύμβολα (Δ, π, ², √, ·, ≠, ≤, ≥, ημ, συν, εφ), ποτέ με LaTeX ή backslashes.
-- Το note είναι προαιρετικό, σύντομο και μη επαναλαμβανόμενο. Μην το χρησιμοποιείς για αφήγηση.
-- Χρησιμοποίησε zone: header|left-visual|right-math|bottom-summary. Για κατάλληλα θέματα συμπλήρωσε visual ως triangle, bars ή diagram, με έγκυρα δεδομένα.
-- Χρησιμοποίησε highlights με χρώματα emerald|sky|amber|rose και κράτησε τα χρώματα συνεπή με το αντίστοιχο οπτικό στοιχείο.
-- Πρόσθεσε το πολύ ένα σύντομο checkQuestion με 2–6 επιλογές, σωστό correctIndex και σύντομη εξήγηση.
-
-Μην επινοείς δεδομένα. Χρησιμοποίησε καθιερωμένη ελληνική ορολογία.
-ΑΠΑΓΟΡΕΥΣΗ ΕΠΙΝΟΗΣΗΣ: Αν η εκφώνηση περιέχει μόνο γενικούς συντελεστές α,β,γ ή γράμματα και δεν δίνονται αριθμητικές τιμές, μην εμφανίζεις συγκεκριμένες ρίζες, αριθμητικά παραδείγματα αποτελεσμάτων ή ψευδή δεδομένα. Κράτησε τις ρίζες συμβολικές με x₁ και x₂. Αν δίνονται συγκεκριμένοι αριθμοί, χρησιμοποίησε μόνο αυτούς και έλεγξε αντικατάσταση και διακρίνουσα.`;
+Φτιάξε 4–6 βήματα διάλεξης και επέστρεψε ΜΟΝΟ ένα έγκυρο JSON αντικείμενο (χωρίς markdown fences ή άλλο κείμενο):
+{"title":"Τίτλος","steps":[{"label":"Κεντρική Ιδέα","board":"...","note":"...","highlights":[{"text":"...","color":"amber"}],"visual":{"type":"none"},"checkQuestion":{"question":"...","options":["...","..."],"correctIndex":0,"explanation":"...","retryExplanation":"...","retryQuestion":{"question":"...","options":["...","..."],"correctIndex":0,"explanation":"..."}}}]}
+- Σειρά: 1. Κεντρική Ιδέα, 2. Δομή / Τύπος (με visual), 3-4. Βήμα-Βήμα / Αντίδραση, 5. Παράδειγμα / Σύνοψη.
+- board: σύντομες σημειώσεις/τύποι με Unicode (Δ, π, ², √, ·, ≠, ≤, ≥, ημ, συν, εφ, x₁, x₂, →, =, ≡), χωρίς LaTeX/backslashes.
+- visual.type: none | molecule (atoms με id, element, x, y & bonds με from, to, order 1|2|3) | reaction (reactants, products, condition, note) | triangle | bars | diagram.
+- Βάλε 1-2 σύντομα checkQuestion (με retryQuestion/retryExplanation αν ο μαθητής κάνει λάθος).
+- Μην επινοείς δεδομένα. Χρησιμοποίησε απλή ελληνική εξήγηση.`;
 
 async function requestChat(payload: Record<string, unknown>): Promise<ChatResponse> {
   const createResponse = await fetch('/api/chat/jobs', {
@@ -69,8 +64,8 @@ async function requestChat(payload: Record<string, unknown>): Promise<ChatRespon
   const pollingStartedAt = Date.now();
   while (true) {
     await new Promise((resolve) => window.setTimeout(resolve, 1500));
-    if (Date.now() - pollingStartedAt > 75_000) {
-      throw new Error('Η AI ανάλυση έληξε χωρίς απόκριση. Δοκίμασε ξανά ή άλλαξε API key.');
+    if (Date.now() - pollingStartedAt > 130_000) {
+      throw new Error('Η AI ανάλυση έληξε χωρίς απόκριση. Δοκίμασε ξανά ή έλεγξε το Ollama.');
     }
     const response = await fetch(`/api/chat/jobs/${encodeURIComponent(created.jobId)}`);
     const job = await response.json() as {
@@ -416,7 +411,7 @@ export default function App() {
         useSearchGrounding,
         model: requestModel,
         apiKeyId: requestApiKeyId,
-        mode: useInteractiveBoard || displayTextOverride ? 'general' : mode,
+        mode: useInteractiveBoard ? 'whiteboard' : (displayTextOverride ? 'general' : mode),
         ...(useInteractiveBoard ? { systemInstruction: INTERACTIVE_WHITEBOARD_INSTRUCTION } : {}),
       });
 
@@ -483,7 +478,7 @@ export default function App() {
         useSearchGrounding,
         model: requestModel,
         apiKeyId: tab.apiKeyId,
-        mode: useInteractiveBoard ? 'general' : requestStudyMode,
+        mode: useInteractiveBoard ? 'whiteboard' : requestStudyMode,
         ...(useInteractiveBoard ? { systemInstruction: INTERACTIVE_WHITEBOARD_INSTRUCTION } : {}),
       });
       const responseDurationMs = Date.now() - requestStartedAt;

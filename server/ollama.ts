@@ -9,6 +9,67 @@ export const OLLAMA_MODEL_IDS: Record<string, string> = {
 const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
 const OLLAMA_REQUEST_TIMEOUT_MS = 120_000;
 const QUIZ_RETRY_PROMPT = 'Επέστρεψε αποκλειστικά ένα JSON αντικείμενο κουίζ με πεδία title, courseName, difficulty και questions. Κάθε question πρέπει να έχει id, question, ακριβώς 4 options, numeric correctIndex από 0 έως 3 και explanation.';
+const WHITEBOARD_RETRY_PROMPT = 'Επέστρεψε ΜΟΝΟ ένα έγκυρο JSON αντικείμενο: {"title":"Τίτλος","steps":[{"board":"σύντομες σημειώσεις με Unicode","note":"σύντομη εξήγηση"}]}. 4 έως 6 βήματα, χωρίς markdown fences ή άλλο κείμενο.';
+
+function stripThinkingTags(text: string): string {
+  return text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+function extractWhiteboardJsonText(rawText: string): string | null {
+  const text = stripThinkingTags(rawText);
+  const candidates = [
+    ...[...text.matchAll(/```(?:whiteboard|json)?[ \t]*\r?\n?([\s\S]*?)```/gi)].map((match) => match[1].trim()),
+    text,
+  ];
+  for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index += 1) {
+      const ch = text[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+      } else if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          candidates.push(text.slice(start, index + 1));
+          break;
+        }
+      }
+    }
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as { title?: unknown; steps?: unknown };
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.steps) || parsed.steps.length === 0) continue;
+      const validSteps = parsed.steps
+        .filter((step): step is Record<string, unknown> => Boolean(step && typeof step === 'object'))
+        .map((step) => {
+          const board = typeof step.board === 'string' ? step.board.trim() : '';
+          const note = typeof step.note === 'string' ? step.note.trim() : (typeof step.speech === 'string' ? step.speech.trim() : '');
+          return { ...step, board, ...(note ? { note } : {}) };
+        })
+        .filter((step) => step.board.length > 0)
+        .slice(0, 8);
+      if (validSteps.length > 0) {
+        return JSON.stringify({
+          title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : 'Μάθημα',
+          steps: validSteps,
+        });
+      }
+    } catch {
+      // Try next candidate.
+    }
+  }
+  return null;
+}
 
 interface OllamaMessage {
   role: 'system' | 'user' | 'assistant';
@@ -159,8 +220,12 @@ export async function executeOllamaTurn({
   const contents = normalizeMessages(messages);
   if (contents.length === 0) throw new Error('Δεν υπάρχει έγκυρο μήνυμα χρήστη για αποστολή.');
 
+  const isWhiteboardMode = mode === 'whiteboard' || Boolean(
+    systemInstruction?.includes('"steps"') && systemInstruction.includes('"board"'),
+  );
+  const effectiveMode: StudyMode = isWhiteboardMode ? 'whiteboard' : mode;
   const requestMessages: OllamaMessage[] = [
-    { role: 'system', content: buildChatSystemInstruction({ messages, systemInstruction, mode }) },
+    { role: 'system', content: buildChatSystemInstruction({ messages, systemInstruction, mode: effectiveMode }) },
     ...contents,
   ];
 
@@ -168,6 +233,7 @@ export async function executeOllamaTurn({
     ? model
     : OLLAMA_MODEL_ID;
   const ollamaModelName = OLLAMA_MODEL_IDS[requestedModel] || OLLAMA_MODEL_NAME;
+  const wantsJson = mode === 'quiz' || isWhiteboardMode;
 
   const callOllama = async (messagesForCall: OllamaMessage[]): Promise<Response> => {
     try {
@@ -178,7 +244,13 @@ export async function executeOllamaTurn({
           model: ollamaModelName,
           messages: messagesForCall,
           stream: false,
-          ...(mode === 'quiz' ? { format: 'json' } : {}),
+          options: {
+            temperature: wantsJson ? 0.3 : 0.45,
+            repeat_penalty: 1.12,
+            num_ctx: isWhiteboardMode ? 4096 : 6144,
+            num_predict: isWhiteboardMode ? 1800 : 1800,
+          },
+          ...(wantsJson ? { format: 'json' } : {}),
         }),
         signal: AbortSignal.timeout(OLLAMA_REQUEST_TIMEOUT_MS),
       });
@@ -212,9 +284,42 @@ export async function executeOllamaTurn({
     throw new Error(`Σφάλμα Ollama: ${detail}`);
   }
 
-  const text = data.message?.content;
-  if (typeof text !== 'string') {
+  const rawText = data.message?.content;
+  if (typeof rawText !== 'string') {
     throw new Error('Το Ollama επέστρεψε απάντηση χωρίς έγκυρο κείμενο.');
+  }
+  const text = stripThinkingTags(rawText);
+
+  if (isWhiteboardMode) {
+    const boardJson = extractWhiteboardJsonText(text);
+    if (!boardJson) {
+      const retryMessages: OllamaMessage[] = [
+        { role: 'system', content: buildChatSystemInstruction({ messages, systemInstruction, mode: 'whiteboard' }) },
+        contents[contents.length - 1],
+        { role: 'user', content: WHITEBOARD_RETRY_PROMPT },
+      ];
+      const retryResponse = await callOllama(retryMessages);
+      const retryData = await retryResponse.json().catch(() => ({})) as OllamaResponse;
+      const retryText = typeof retryData.message?.content === 'string' ? stripThinkingTags(retryData.message.content) : '';
+      const retryBoardJson = extractWhiteboardJsonText(retryText);
+      if (retryBoardJson) {
+        return {
+          text: retryBoardJson,
+          modelUsed: retryData.model || ollamaModelName,
+          keySwitched: false,
+        };
+      }
+      return {
+        text: text.trim(),
+        modelUsed: data.model || ollamaModelName,
+        keySwitched: false,
+      };
+    }
+    return {
+      text: boardJson,
+      modelUsed: data.model || ollamaModelName,
+      keySwitched: false,
+    };
   }
 
   if (mode === 'quiz') {

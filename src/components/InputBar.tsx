@@ -9,15 +9,11 @@ import {
   Music,
   Video,
   GraduationCap,
-  Sparkles,
   Award,
-  AlertTriangle,
   BookOpen,
   Camera,
-  Download,
-  FileText as NotesIcon,
   Mic,
-  Save,
+  PenLine,
 } from 'lucide-react';
 import { MultimodalAttachment, AppTheme, StudyMode } from '../types';
 
@@ -55,15 +51,6 @@ interface SpeechRecognitionLike {
   start: () => void;
   stop: () => void;
 }
-
-const STUDY_MODE_LABELS: Record<StudyMode, { el: string; en: string }> = {
-  general: { el: 'Γενικά', en: 'General' },
-  math_physics: { el: 'Ασκήσεις', en: 'Math & Physics' },
-  whiteboard: { el: 'Πίνακας', en: 'Whiteboard' },
-  vision: { el: 'Φωτογραφία', en: 'Photo analysis' },
-  quiz: { el: 'Κουίζ', en: 'Quiz' },
-  code: { el: 'Κώδικας', en: 'Coding' },
-};
 
 async function compressImageFile(file: File): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number }> {
   const sourceUrl = await new Promise<string>((resolve, reject) => {
@@ -126,9 +113,6 @@ export const InputBar: React.FC<InputBarProps> = ({
   const [attachmentError, setAttachmentError] = useState('');
   const [isCompactViewport, setIsCompactViewport] = useState(() => window.matchMedia('(max-width: 639px)').matches);
   const [isListening, setIsListening] = useState(false);
-  const [notesOpen, setNotesOpen] = useState(false);
-  const [notes, setNotes] = useState(() => localStorage.getItem('nickbee-local-notes') || '');
-  const [notesSaved, setNotesSaved] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -244,21 +228,6 @@ export const InputBar: React.FC<InputBarProps> = ({
     }
   };
 
-  const saveNotes = () => {
-    localStorage.setItem('nickbee-local-notes', notes);
-    setNotesSaved(true);
-    window.setTimeout(() => setNotesSaved(false), 1800);
-  };
-
-  const exportNotes = () => {
-    const url = URL.createObjectURL(new Blob([notes], { type: 'text/plain;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'nickbee-study-notes.txt';
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
   const handleSubmit = (e?: React.FormEvent, overrideText?: string, modeOverride?: StudyMode) => {
     if (e) e.preventDefault();
     const textToSend = overrideText !== undefined ? overrideText : inputText;
@@ -299,50 +268,7 @@ export const InputBar: React.FC<InputBarProps> = ({
       className={`w-full shrink-0 border-t ${currentTheme.classes.borderPrimary} ${currentTheme.classes.bgPanel} backdrop-blur-md p-2.5 sm:p-4 font-mono`}
       style={{ paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))' }}
     >
-      <div className="w-full max-w-3xl mx-auto space-y-2 sm:space-y-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="study-mode" className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-            {lang === 'el' ? 'Λειτουργία' : 'Mode'}
-          </label>
-          <select
-            id="study-mode"
-            value={studyMode}
-            onChange={(event) => onStudyModeChange(event.target.value as StudyMode)}
-            className="min-w-0 max-w-full rounded-lg border border-amber-500/30 bg-slate-950 px-2.5 py-1.5 text-xs text-amber-100 outline-none focus:border-amber-300"
-            aria-label={lang === 'el' ? 'Επιλογή λειτουργίας μελέτης' : 'Select study mode'}
-          >
-            {(Object.keys(STUDY_MODE_LABELS) as StudyMode[]).map((mode) => (
-              <option key={mode} value={mode}>{lang === 'el' ? STUDY_MODE_LABELS[mode].el : STUDY_MODE_LABELS[mode].en}</option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() => {
-              const enabled = !interactiveBoardEnabled;
-              onInteractiveBoardChange(enabled);
-              onStudyModeChange(enabled ? 'whiteboard' : studyMode === 'whiteboard' ? 'general' : studyMode);
-            }}
-            aria-pressed={interactiveBoardEnabled}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] transition ${interactiveBoardEnabled ? 'border-cyan-300/50 bg-cyan-300/10 text-cyan-100' : 'border-white/10 text-slate-300 hover:border-cyan-300/40 hover:text-cyan-100'}`}
-            title={lang === 'el' ? 'Δομημένος πίνακας με εκφώνηση και αυτόματη αναπαραγωγή' : 'Structured board with spoken explanation and automatic playback'}
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            {lang === 'el' ? 'Πίνακας Βήμα-Βήμα' : 'Step-by-step board'}
-          </button>
-          <button type="button" onClick={() => setNotesOpen((open) => !open)} className="ml-auto inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1.5 text-[11px] text-slate-300 hover:border-amber-400/50 hover:text-amber-100" aria-expanded={notesOpen}>
-            <NotesIcon className="h-3.5 w-3.5" />{lang === 'el' ? 'Σημειώσεις' : 'Notes'}
-          </button>
-        </div>
-        {notesOpen && (
-          <section aria-label={lang === 'el' ? 'Τοπικές σημειώσεις' : 'Local notes'} className="space-y-2 rounded-xl border border-amber-500/20 bg-black/20 p-2.5">
-            <label htmlFor="local-study-notes" className="sr-only">{lang === 'el' ? 'Τοπικές σημειώσεις μελέτης' : 'Local study notes'}</label>
-            <textarea id="local-study-notes" value={notes} onChange={(event) => setNotes(event.target.value)} rows={3} placeholder={lang === 'el' ? 'Οι σημειώσεις αποθηκεύονται μόνο σε αυτή τη συσκευή…' : 'Notes are stored only on this device…'} className="w-full resize-y rounded-lg border border-white/10 bg-slate-950/70 px-3 py-2 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-amber-400/50" />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={saveNotes} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-200 hover:border-emerald-400/50"><Save className="h-3.5 w-3.5" />{notesSaved ? (lang === 'el' ? 'Αποθηκεύτηκαν' : 'Saved') : (lang === 'el' ? 'Αποθήκευση' : 'Save')}</button>
-              <button type="button" onClick={exportNotes} disabled={!notes} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-200 hover:border-amber-400/50 disabled:opacity-40"><Download className="h-3.5 w-3.5" />{lang === 'el' ? 'Εξαγωγή .txt' : 'Export .txt'}</button>
-            </div>
-          </section>
-        )}
+      <div className="w-full max-w-3xl mx-auto space-y-2">
         {attachmentError && (
           <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
             {attachmentError}
@@ -500,18 +426,33 @@ export const InputBar: React.FC<InputBarProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className={`shrink-0 rounded-lg p-2 ${currentTheme.classes.textMuted} transition-colors hover:text-white cursor-pointer sm:p-1.5`}
-                title="Ανέβασμα πολλαπλών φωτογραφιών ύλης, διαφανειών ή αρχείων"
+                className={`shrink-0 rounded-lg p-2 ${currentTheme.classes.textMuted} transition-colors hover:text-white cursor-pointer`}
+                title={lang === 'el' ? 'Επισύναψη αρχείων ή φωτογραφιών' : 'Attach files or photos'}
+                aria-label={lang === 'el' ? 'Επισύναψη αρχείων' : 'Attach files'}
               >
-                <Paperclip className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline text-[11px] font-bold font-mono">upload</span>
+                <Paperclip className="w-4 h-4" />
               </button>
-              <button type="button" onClick={() => cameraInputRef.current?.click()} className="shrink-0 rounded-lg p-2 text-slate-300 transition-colors hover:text-amber-200 sm:p-1.5" title={lang === 'el' ? 'Λήψη φωτογραφίας με την κάμερα' : 'Capture a photo with the camera'} aria-label={lang === 'el' ? 'Κάμερα' : 'Camera'}>
-                <Camera className="h-3.5 w-3.5" />
+              <button type="button" onClick={() => cameraInputRef.current?.click()} className="shrink-0 rounded-lg p-2 text-slate-300 transition-colors hover:text-amber-200 cursor-pointer" title={lang === 'el' ? 'Κάμερα' : 'Camera'} aria-label={lang === 'el' ? 'Κάμερα' : 'Camera'}>
+                <Camera className="h-4 w-4" />
               </button>
-              <button type="button" onClick={toggleVoiceInput} disabled={isGenerating || !isOnline} aria-pressed={isListening} className={`shrink-0 rounded-lg p-2 transition-colors sm:p-1.5 ${isListening ? 'bg-rose-500/20 text-rose-300' : 'text-slate-300 hover:text-amber-200'}`} title={isListening ? (lang === 'el' ? 'Διακοπή φωνητικής εισαγωγής' : 'Stop voice input') : (lang === 'el' ? 'Φωνητική εισαγωγή' : 'Voice input')} aria-label={lang === 'el' ? 'Φωνητική εισαγωγή' : 'Voice input'}>
-                <Mic className="h-3.5 w-3.5" />
-                <span className="sr-only">{isListening ? (lang === 'el' ? 'Ακούω' : 'Listening') : ''}</span>
+              <button type="button" onClick={toggleVoiceInput} disabled={isGenerating || !isOnline} aria-pressed={isListening} className={`shrink-0 rounded-lg p-2 transition-colors cursor-pointer ${isListening ? 'bg-rose-500/20 text-rose-300' : 'text-slate-300 hover:text-amber-200'}`} title={isListening ? (lang === 'el' ? 'Διακοπή' : 'Stop') : (lang === 'el' ? 'Υπαγόρευση' : 'Voice input')} aria-label={lang === 'el' ? 'Υπαγόρευση' : 'Voice input'}>
+                <Mic className="h-4 w-4" />
+              </button>
+
+              {/* Step-by-step interactive board toggle (icon-first) */}
+              <button
+                type="button"
+                onClick={() => {
+                  const enabled = !interactiveBoardEnabled;
+                  onInteractiveBoardChange(enabled);
+                  onStudyModeChange(enabled ? 'whiteboard' : 'general');
+                }}
+                aria-pressed={interactiveBoardEnabled}
+                aria-label={lang === 'el' ? 'Πίνακας βήμα-βήμα' : 'Step-by-step board'}
+                title={lang === 'el' ? 'Πίνακας βήμα-βήμα' : 'Step-by-step board'}
+                className={`shrink-0 rounded-lg border p-2 transition-all cursor-pointer ${interactiveBoardEnabled ? 'border-cyan-300/60 bg-cyan-400/20 text-cyan-200 shadow-sm shadow-cyan-500/20' : 'border-transparent text-slate-300 hover:border-cyan-300/30 hover:text-cyan-100'}`}
+              >
+                <PenLine className="h-4 w-4" />
               </button>
 
               {/* University Hub button */}
@@ -519,11 +460,11 @@ export const InputBar: React.FC<InputBarProps> = ({
                 <button
                   type="button"
                   onClick={onOpenUniversityHub}
-                  className={`shrink-0 rounded-lg border border-amber-500/30 bg-amber-500/15 p-2 text-amber-300 transition-colors hover:bg-amber-500/25 cursor-pointer sm:flex sm:items-center sm:gap-1 sm:p-1.5 sm:text-[11px] sm:font-bold sm:font-mono`}
-                  title="Πανεπιστημιακό Κέντρο: Μαζική Ύλη & Γεννήτρια Quiz"
+                  className="shrink-0 rounded-lg border border-amber-500/30 bg-amber-500/15 p-2 text-amber-300 transition-colors hover:bg-amber-500/25 cursor-pointer"
+                  title={lang === 'el' ? 'Ύλη & Κουίζ' : 'Syllabus & Quiz'}
+                  aria-label={lang === 'el' ? 'Ύλη & Κουίζ' : 'Syllabus & Quiz'}
                 >
-                  <GraduationCap className="w-3.5 h-3.5 text-amber-400" />
-                  <span className="hidden sm:inline">{lang === 'el' ? 'Ύλη & Quiz' : 'Syllabus & Quiz'}</span>
+                  <GraduationCap className="w-4 h-4 text-amber-400" />
                 </button>
               )}
 
@@ -531,15 +472,15 @@ export const InputBar: React.FC<InputBarProps> = ({
               <button
                 type="button"
                 onClick={() => setUseSearchGrounding(!useSearchGrounding)}
-                className={`shrink-0 rounded-lg p-2 transition-colors cursor-pointer sm:flex sm:items-center sm:gap-1 sm:p-1.5 sm:text-[11px] sm:font-mono ${
+                className={`shrink-0 rounded-lg p-2 transition-colors cursor-pointer ${
                   useSearchGrounding
-                    ? `${currentTheme.classes.badgeBg} ${currentTheme.classes.badgeText} border ${currentTheme.classes.borderPrimary} font-bold`
+                    ? `${currentTheme.classes.badgeBg} ${currentTheme.classes.badgeText} border ${currentTheme.classes.borderPrimary}`
                     : 'text-slate-500 hover:text-slate-200'
                 }`}
-                title="Σήμανση ότι απαιτείται εξωτερική αναζήτηση"
+                title={lang === 'el' ? 'Αναζήτηση ιστού' : 'Web search'}
+                aria-label={lang === 'el' ? 'Αναζήτηση ιστού' : 'Web search'}
               >
-                <Globe className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">External Search</span>
+                <Globe className="w-4 h-4" />
               </button>
 
             </div>
@@ -554,11 +495,11 @@ export const InputBar: React.FC<InputBarProps> = ({
               <button
                 type="button"
                 onClick={onSaveAndEncrypt}
-                className={`rounded-lg border p-2 text-slate-200 transition-all hover:border-amber-400 hover:text-white cursor-pointer sm:flex sm:items-center sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs sm:font-mono sm:font-bold ${currentTheme.classes.borderMuted}`}
-                title="Save user questions to an encrypted session (.enc)"
+                className={`rounded-lg border p-2 text-slate-200 transition-all hover:border-amber-400 hover:text-white cursor-pointer ${currentTheme.classes.borderMuted}`}
+                title={lang === 'el' ? 'Αποθήκευση κρυπτογραφημένης συνομιλίας' : 'Save encrypted session'}
+                aria-label={lang === 'el' ? 'Αποθήκευση συνομιλίας' : 'Save session'}
               >
-                <Lock className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden sm:inline">save</span>
+                <Lock className="w-4 h-4 text-amber-400" />
               </button>
 
               {/* Submit button */}
@@ -573,12 +514,6 @@ export const InputBar: React.FC<InputBarProps> = ({
             </div>
           </div>
         </form>
-
-        {/* Footnote */}
-        <div className="hidden items-center justify-between px-1 text-[10px] text-slate-500 font-mono sm:flex">
-          <span>🎓 University Academic AI &bull; Fernet AES-128</span>
-          <span className="hidden sm:inline">⚡ Multi-Photo Syllabus Ready</span>
-        </div>
       </div>
     </div>
   );

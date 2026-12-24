@@ -1,8 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  Wifi,
-  WifiOff,
-  Layers,
   Palette,
   Cpu,
   Laptop,
@@ -10,10 +7,9 @@ import {
   ChevronDown,
   Check,
   GraduationCap,
-  Timer,
   FolderLock,
 } from 'lucide-react';
-import { SystemStatus, AppTheme, ModelOption } from '../types';
+import { SystemStatus, AppTheme } from '../types';
 import { AVAILABLE_MODELS } from '../lib/themes';
 
 interface HeaderProps {
@@ -50,20 +46,6 @@ export const Header: React.FC<HeaderProps> = ({
   setLang,
 }) => {
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
-  const isOnline = status?.online ?? true;
-  const [countdownSeconds, setCountdownSeconds] = useState(0);
-  const activeApi = status?.apiKeys?.find((api) => api.fingerprint === activeApiKeyId) || status?.apiKeys?.find((api) => api.active);
-
-  useEffect(() => {
-    const updateCountdown = () => {
-      const retryAt = activeApi?.rateLimitedUntil ? new Date(activeApi.rateLimitedUntil).getTime() : status?.usage?.providerRetryUntil ? new Date(status.usage.providerRetryUntil).getTime() : 0;
-      const target = retryAt > Date.now() ? retryAt : 0;
-      setCountdownSeconds(Math.max(0, Math.ceil((target - Date.now()) / 1000)));
-    };
-    updateCountdown();
-    const timer = window.setInterval(updateCountdown, 1000);
-    return () => window.clearInterval(timer);
-  }, [activeApi?.rateLimitedUntil, status?.usage?.providerRetryUntil, status?.usage?.resetAt]);
 
   const currentModelObj =
     AVAILABLE_MODELS.find((m) => m.id === selectedModel) || AVAILABLE_MODELS[0];
@@ -72,7 +54,6 @@ export const Header: React.FC<HeaderProps> = ({
     ? AVAILABLE_MODELS.filter((model) => installedModels.includes(model.id))
     : AVAILABLE_MODELS.filter((model) => model.id === 'gemini-3.5-flash-lite');
   const visibleLocalModels = AVAILABLE_MODELS.filter((model) => model.id.startsWith('ollama:'));
-  const hasProviderRetry = countdownSeconds > 0;
 
   return (
     <header
@@ -105,13 +86,6 @@ export const Header: React.FC<HeaderProps> = ({
                   </span>
                   <span className="text-white">bee</span>
                 </h1>
-
-                <span
-                  className={`hidden sm:flex text-[10px] px-1.5 py-0.5 rounded font-mono font-bold ${currentTheme.classes.badgeBg} ${currentTheme.classes.badgeText} border ${currentTheme.classes.borderMuted} items-center gap-1`}
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-                  AES-128
-                </span>
               </div>
             </div>
           </div>
@@ -124,11 +98,11 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               id="btn-open-university-hub"
               onClick={onOpenUniversityHub}
-              className={`flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1.5 text-xs font-mono font-bold text-amber-300 shadow-xs transition-all hover:border-amber-400 hover:bg-amber-500/25 sm:px-2.5 sm:py-1`}
-              title={lang === 'el' ? 'Πανεπιστήμιο: Διαχείριση Ύλης & Κουίζ' : 'University Syllabus & Quiz Hub'}
+              className="flex shrink-0 items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/15 p-2 text-amber-300 shadow-xs transition-all hover:border-amber-400 hover:bg-amber-500/25 cursor-pointer"
+              title={lang === 'el' ? 'Ύλη & Κουίζ' : 'Syllabus & Quiz Hub'}
+              aria-label={lang === 'el' ? 'Ύλη & Κουίζ' : 'Syllabus & Quiz Hub'}
             >
-              <GraduationCap className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden md:inline">{lang === 'el' ? 'Ύλη & Quiz' : 'Syllabus & Quiz'}</span>
+              <GraduationCap className="w-4 h-4 text-amber-400" />
             </button>
           )}
 
@@ -137,12 +111,12 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               id="btn-model-selector"
               onClick={() => setModelDropdownOpen(!modelDropdownOpen)}
-              className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-mono font-bold text-white shadow-xs transition-all hover:border-amber-300 sm:px-2.5 sm:py-1 ${currentTheme.classes.bgCard} ${currentTheme.classes.borderPrimary}`}
-              title="Επιλογή AI Μοντέλου"
+              className={`flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-mono font-bold text-white shadow-xs transition-all hover:border-amber-300 cursor-pointer ${currentTheme.classes.bgCard} ${currentTheme.classes.borderPrimary}`}
+              title={currentModelObj.name}
+              aria-label={lang === 'el' ? 'Επιλογή AI Μοντέλου' : 'Select AI model'}
             >
-              <Cpu className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden lg:inline font-mono">{currentModelObj.name}</span>
-              <span className="lg:hidden font-mono">{currentModelObj.badge}</span>
+              <Cpu className="w-4 h-4 text-amber-400" />
+              <span className="hidden md:inline font-mono text-[11px]">{currentModelObj.badge}</span>
               <ChevronDown className="w-3 h-3 text-slate-400" />
             </button>
 
@@ -199,25 +173,6 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
 
-          {status?.usage && (
-            <div
-              className={`hidden lg:flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-mono ${
-                status.usage.used >= status.usage.limit
-                  ? 'border-rose-500/50 bg-rose-950/30 text-rose-300'
-                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-              }`}
-              title="Χρήση Google Gemini και όριο εφαρμογής"
-            >
-              <Timer className="w-3.5 h-3.5" />
-              <span>{activeApi ? `${activeApi.label} ${activeApi.rpmUsed}/${activeApi.rpmLimit} RPM · ${activeApi.rpdUsed}/${activeApi.rpdLimit} RPD` : `Gemini ${status.usage.used}/${status.usage.limit}`}</span>
-              <span className="text-slate-400">
-                {hasProviderRetry
-                  ? `${activeApi?.label || 'API'}: διαθέσιμο σε ${countdownSeconds}s`
-                  : activeApi?.status === 'exhausted' ? 'Daily Quota Exceeded' : activeApi?.status === 'rate-limited' && activeApi.reason ? `${activeApi.reason} (${activeApi.rpmUsed}/${activeApi.rpmLimit})` : 'API διαθέσιμο'}
-              </span>
-            </div>
-          )}
-
           <div className="flex shrink-0 items-center rounded-lg border border-white/10 bg-black/20 p-0.5">
             <button
               type="button"
@@ -245,13 +200,13 @@ export const Header: React.FC<HeaderProps> = ({
               id="btn-open-vault-modal"
               type="button"
               onClick={onOpenVault}
-              className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-mono font-medium text-amber-200 transition-all hover:border-amber-400 hover:bg-amber-500/15 sm:px-2.5 sm:py-1 ${currentTheme.classes.bgCard} ${currentTheme.classes.borderMuted}`}
+              className={`relative flex shrink-0 items-center justify-center rounded-lg border p-2 text-amber-200 transition-all hover:border-amber-400 hover:bg-amber-500/15 cursor-pointer ${currentTheme.classes.bgCard} ${currentTheme.classes.borderMuted}`}
               title={lang === 'el' ? 'Ιστορικό, Vault & Κλειδιά' : 'History, Vault & Keys'}
+              aria-label={lang === 'el' ? 'Ιστορικό, Vault & Κλειδιά' : 'History, Vault & Keys'}
             >
-              <FolderLock className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden xl:inline">{lang === 'el' ? 'Vault & Κλειδιά' : 'Vault & Keys'}</span>
+              <FolderLock className="w-4 h-4 text-amber-400" />
               {typeof status?.vault?.fileCount === 'number' && status.vault.fileCount > 0 && (
-                <span className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px]">
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-black text-slate-950">
                   {status.vault.fileCount}
                 </span>
               )}
@@ -262,13 +217,13 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             id="btn-open-theme-modal"
             onClick={onOpenThemeModal}
-            className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-mono font-medium text-white transition-all hover:border-amber-400 sm:px-2.5 sm:py-1 ${currentTheme.classes.bgCard} ${currentTheme.classes.borderMuted}`}
+            className={`relative flex shrink-0 items-center justify-center rounded-lg border p-2 text-white transition-all hover:border-amber-400 cursor-pointer ${currentTheme.classes.bgCard} ${currentTheme.classes.borderMuted}`}
             title={lang === 'el' ? 'Αποχρώσεις & Θέματα' : 'Shades & Themes'}
+            aria-label={lang === 'el' ? 'Αποχρώσεις & Θέματα' : 'Shades & Themes'}
           >
-            <Palette className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden xl:inline">{lang === 'el' ? 'Αποχρώσεις' : 'Themes'}</span>
+            <Palette className="w-4 h-4 text-amber-400" />
             <span
-              className="w-2.5 h-2.5 rounded-full border border-white/30"
+              className="absolute bottom-0.5 right-0.5 h-2 w-2 rounded-full border border-slate-950"
               style={{ backgroundColor: currentTheme.colorSwatch }}
             />
           </button>

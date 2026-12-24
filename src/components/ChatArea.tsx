@@ -16,7 +16,6 @@ import {
   Award,
   Sparkles,
   BookOpen,
-  Volume2,
   Maximize2,
   Minimize2,
 } from 'lucide-react';
@@ -336,7 +335,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <button
               type="button"
               onClick={() => onSendMessage?.(
-                `${getUserPrompt(previousUser)}\n\nΗ προηγούμενη απάντηση δεν μπόρεσε να φορτωθεί ως πίνακας. Επέστρεψε μόνο ένα έγκυρο JSON αντικείμενο με title και 4-6 steps. Κάθε step πρέπει να έχει board και speech, και κανένα άλλο κείμενο ή Markdown.`,
+                `${getUserPrompt(previousUser)}\n\nΗ προηγούμενη απάντηση δεν μπόρεσε να φορτωθεί ως πίνακας. Επέστρεψε μόνο ένα έγκυρο JSON αντικείμενο με title και 4-6 steps: {"title":"...","steps":[{"board":"...","note":"..."}]}. Χωρίς markdown fences ή άλλο κείμενο.`,
                 previousUser.attachments,
                 'whiteboard',
                 previousUser.internalPrompt ? previousUser.text : undefined
@@ -1074,29 +1073,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 </div>
 
                 <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-white/10 bg-black/75 p-1 opacity-100 shadow-lg backdrop-blur transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
-                  {!isUser && speechText.trim() && 'speechSynthesis' in window && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        window.speechSynthesis.cancel();
-                        const utterance = new SpeechSynthesisUtterance(speechText.slice(0, 5000));
-                        utterance.lang = lang === 'el' ? 'el-GR' : 'en-US';
-                        window.speechSynthesis.speak(utterance);
-                      }}
-                      className="rounded px-1.5 py-1 text-[10px] text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
-                      title={lang === 'el' ? 'Ανάγνωση απάντησης' : 'Read answer aloud'}
-                      aria-label={lang === 'el' ? 'Ανάγνωση απάντησης' : 'Read answer aloud'}
-                    >
-                      <Volume2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => copyMessage(msg.text, msg.id)}
                     className="rounded px-1.5 py-1 text-[10px] text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
                     title="Copy message"
                   >
-                    {copiedId === msg.id ? 'Copied' : 'Copy'}
+                    {copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
                   </button>
                   {isUser && !msg.internalPrompt && onEditMessage && (
                     <button

@@ -1,4 +1,35 @@
+export interface MoleculeAtom {
+  id: string;
+  element: string;
+  x: number;
+  y: number;
+  label?: string;
+  color?: string;
+}
+
+export interface MoleculeBond {
+  from: string;
+  to: string;
+  order: 1 | 2 | 3;
+  color?: string;
+}
+
+export interface WhiteboardCheckQuestion {
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  retryQuestion?: {
+    question: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
+  };
+  retryExplanation?: string;
+}
+
 export interface InteractiveWhiteboardStep {
+  label?: string;
   board: string;
   speech: string;
   note: string;
@@ -7,7 +38,7 @@ export interface InteractiveWhiteboardStep {
   zone?: 'header' | 'left-visual' | 'right-math' | 'bottom-summary';
   highlights?: Array<{ text: string; color: 'emerald' | 'sky' | 'amber' | 'rose' }>;
   visual?: {
-    type: 'triangle' | 'bars' | 'diagram' | 'none';
+    type: 'triangle' | 'bars' | 'diagram' | 'molecule' | 'reaction' | 'none';
     triangle?: {
       rightAngle?: boolean;
       angleLabel?: string;
@@ -19,13 +50,20 @@ export interface InteractiveWhiteboardStep {
     bars?: { total: number; filled: number; label?: string; color?: string };
     nodes?: Array<{ id: string; label: string; color?: string }>;
     edges?: Array<{ from: string; to: string; label?: string }>;
+    molecule?: {
+      name?: string;
+      formula?: string;
+      atoms: MoleculeAtom[];
+      bonds: MoleculeBond[];
+    };
+    reaction?: {
+      reactants: Array<{ formula: string; name?: string; color?: string }>;
+      products: Array<{ formula: string; name?: string; color?: string }>;
+      condition?: string;
+      note?: string;
+    };
   };
-  checkQuestion?: {
-    question: string;
-    options: string[];
-    correctIndex: number;
-    explanation: string;
-  };
+  checkQuestion?: WhiteboardCheckQuestion;
   diagram?: {
     nodes: Array<{ id: string; label: string; level: number }>;
     links: Array<{ from: string; to: string; label: string }>;
@@ -44,7 +82,7 @@ function safeSvgColor(value: unknown): string | undefined {
 function sanitizeVisual(value: unknown): InteractiveWhiteboardStep['visual'] | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const source = value as Record<string, unknown>;
-  if (!['triangle', 'bars', 'diagram', 'none'].includes(String(source.type))) return undefined;
+  if (!['triangle', 'bars', 'diagram', 'molecule', 'reaction', 'none'].includes(String(source.type))) return undefined;
   const type = source.type as NonNullable<InteractiveWhiteboardStep['visual']>['type'];
   let triangle: NonNullable<InteractiveWhiteboardStep['visual']>['triangle'];
   if (type === 'triangle' && source.triangle && typeof source.triangle === 'object') {
@@ -107,15 +145,92 @@ function sanitizeVisual(value: unknown): InteractiveWhiteboardStep['visual'] | u
       : [];
   }
 
+  let molecule: NonNullable<InteractiveWhiteboardStep['visual']>['molecule'];
+  if (type === 'molecule' && source.molecule && typeof source.molecule === 'object') {
+    const raw = source.molecule as { name?: unknown; formula?: unknown; atoms?: unknown; bonds?: unknown };
+    if (Array.isArray(raw.atoms) && raw.atoms.length > 0 && raw.atoms.length <= 24) {
+      const atoms: MoleculeAtom[] = raw.atoms.flatMap((atom, index) => {
+        if (!atom || typeof atom !== 'object') return [];
+        const item = atom as { id?: unknown; element?: unknown; x?: unknown; y?: unknown; label?: unknown; color?: unknown };
+        const element = typeof item.element === 'string' && item.element.trim() ? item.element.trim().slice(0, 8) : '';
+        if (!element) return [];
+        const x = typeof item.x === 'number' && Number.isFinite(item.x) ? Math.min(95, Math.max(5, item.x)) : 50;
+        const y = typeof item.y === 'number' && Number.isFinite(item.y) ? Math.min(90, Math.max(10, item.y)) : 50;
+        const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `atom-${index}`;
+        const color = safeSvgColor(item.color);
+        return [{
+          id,
+          element,
+          x,
+          y,
+          ...(typeof item.label === 'string' && item.label.trim() ? { label: item.label.trim().slice(0, 14) } : {}),
+          ...(color ? { color } : {}),
+        }];
+      });
+      const atomIds = new Set(atoms.map((atom) => atom.id));
+      const bonds: MoleculeBond[] = Array.isArray(raw.bonds)
+        ? raw.bonds.flatMap((bond) => {
+          if (!bond || typeof bond !== 'object') return [];
+          const item = bond as { from?: unknown; to?: unknown; order?: unknown; color?: unknown };
+          const from = typeof item.from === 'string' ? item.from.trim() : typeof item.from === 'number' ? atoms[item.from]?.id || '' : '';
+          const to = typeof item.to === 'string' ? item.to.trim() : typeof item.to === 'number' ? atoms[item.to]?.id || '' : '';
+          if (!from || !to || !atomIds.has(from) || !atomIds.has(to) || from === to) return [];
+          const order: 1 | 2 | 3 = item.order === 2 ? 2 : item.order === 3 ? 3 : 1;
+          const color = safeSvgColor(item.color);
+          return [{ from, to, order, ...(color ? { color } : {}) }];
+        }).slice(0, 32)
+        : [];
+      if (atoms.length > 0) {
+        molecule = {
+          ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name.trim().slice(0, 80) } : {}),
+          ...(typeof raw.formula === 'string' && raw.formula.trim() ? { formula: raw.formula.trim().slice(0, 40) } : {}),
+          atoms,
+          bonds,
+        };
+      }
+    }
+  }
+
+  let reaction: NonNullable<InteractiveWhiteboardStep['visual']>['reaction'];
+  if (type === 'reaction' && source.reaction && typeof source.reaction === 'object') {
+    const raw = source.reaction as { reactants?: unknown; products?: unknown; condition?: unknown; note?: unknown };
+    const readSpecies = (list: unknown) => Array.isArray(list)
+      ? list.flatMap((entry) => {
+        if (typeof entry === 'string' && entry.trim()) return [{ formula: entry.trim().slice(0, 40) }];
+        if (!entry || typeof entry !== 'object') return [];
+        const item = entry as { formula?: unknown; name?: unknown; color?: unknown };
+        if (typeof item.formula !== 'string' || !item.formula.trim()) return [];
+        const color = safeSvgColor(item.color);
+        return [{
+          formula: item.formula.trim().slice(0, 40),
+          ...(typeof item.name === 'string' && item.name.trim() ? { name: item.name.trim().slice(0, 40) } : {}),
+          ...(color ? { color } : {}),
+        }];
+      }).slice(0, 5)
+      : [];
+    const reactants = readSpecies(raw.reactants);
+    const products = readSpecies(raw.products);
+    if (reactants.length > 0 && products.length > 0) {
+      reaction = {
+        reactants,
+        products,
+        ...(typeof raw.condition === 'string' && raw.condition.trim() ? { condition: raw.condition.trim().slice(0, 50) } : {}),
+        ...(typeof raw.note === 'string' && raw.note.trim() ? { note: raw.note.trim().slice(0, 120) } : {}),
+      };
+    }
+  }
+
   return {
     type,
     ...(triangle ? { triangle } : {}),
     ...(bars ? { bars } : {}),
     ...(nodes ? { nodes, edges: edges || [] } : {}),
+    ...(molecule ? { molecule } : {}),
+    ...(reaction ? { reaction } : {}),
   };
 }
 
-function sanitizeCheckQuestion(value: unknown): InteractiveWhiteboardStep['checkQuestion'] | undefined {
+function sanitizeSingleQuestion(value: unknown): Omit<WhiteboardCheckQuestion, 'retryQuestion' | 'retryExplanation'> | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const item = value as { question?: unknown; options?: unknown; correctIndex?: unknown; explanation?: unknown };
   if (
@@ -130,6 +245,21 @@ function sanitizeCheckQuestion(value: unknown): InteractiveWhiteboardStep['check
     options: item.options.map((option: string) => option.trim()),
     correctIndex: item.correctIndex,
     explanation: typeof item.explanation === 'string' ? item.explanation.trim() : '',
+  };
+}
+
+function sanitizeCheckQuestion(value: unknown): InteractiveWhiteboardStep['checkQuestion'] | undefined {
+  const base = sanitizeSingleQuestion(value);
+  if (!base) return undefined;
+  const source = value as { retryQuestion?: unknown; retryExplanation?: unknown };
+  const retryQuestion = sanitizeSingleQuestion(source.retryQuestion);
+  const retryExplanation = typeof source.retryExplanation === 'string' && source.retryExplanation.trim()
+    ? source.retryExplanation.trim()
+    : undefined;
+  return {
+    ...base,
+    ...(retryQuestion ? { retryQuestion } : {}),
+    ...(retryExplanation ? { retryExplanation } : {}),
   };
 }
 
@@ -276,12 +406,13 @@ function validateWhiteboard(value: unknown): InteractiveWhiteboardData | null {
   if (!value || typeof value !== 'object') return null;
   const candidate = value as { title?: unknown; steps?: unknown };
   if (typeof candidate.title !== 'string' || !Array.isArray(candidate.steps)) return null;
-  if (candidate.steps.length === 0 || candidate.steps.length > 6) return null;
+  if (candidate.steps.length === 0 || candidate.steps.length > 8) return null;
 
   const steps: InteractiveWhiteboardStep[] = [];
   for (const [index, step] of candidate.steps.entries()) {
     if (!step || typeof step !== 'object') return null;
     const item = step as {
+      label?: unknown;
       board?: unknown;
       speech?: unknown;
       note?: unknown;
@@ -293,20 +424,21 @@ function validateWhiteboard(value: unknown): InteractiveWhiteboardData | null {
       visual?: unknown;
       checkQuestion?: unknown;
     };
-    if (typeof item.board !== 'string' || !item.board.trim() || typeof item.speech !== 'string' || !item.speech.trim()) return null;
+    if (typeof item.board !== 'string' || !item.board.trim()) return null;
     const board = item.board
       .replace(/\\r\\n/g, '\n')
       .replace(/\\n/g, '\n')
       .replace(/\\r/g, '\n')
       .replace(/\\t/g, '\t')
       .trim();
-    const speech = item.speech
+    const rawSpeech = typeof item.speech === 'string' ? item.speech : (typeof item.note === 'string' ? item.note : '');
+    const speech = rawSpeech
       .replace(/\\r\\n/g, '\n')
       .replace(/\\n/g, '\n')
       .replace(/\\r/g, '\n')
       .replace(/\\t/g, '\t')
       .trim();
-    if (!board || !speech) return null;
+    if (!board) return null;
 
     const emphasis = Array.isArray(item.emphasis)
       ? item.emphasis.filter((entry): entry is string => typeof entry === 'string' && Boolean(entry.trim())).slice(0, 6).map((entry) => entry.trim())
@@ -375,6 +507,7 @@ function validateWhiteboard(value: unknown): InteractiveWhiteboardData | null {
             : 'right-math';
 
     steps.push({
+      ...(typeof item.label === 'string' && item.label.trim() ? { label: item.label.trim().slice(0, 40) } : {}),
       board,
       speech,
       note: typeof item.note === 'string' ? item.note.trim() : '',

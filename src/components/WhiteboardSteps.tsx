@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Copy, Download, HelpCircle, Moon, Pause, Play, RotateCcw, Sun, Volume2, WandSparkles } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Copy, Download, HelpCircle, Moon, Pause, Play, RotateCcw, Sun, WandSparkles } from 'lucide-react';
 import MarkdownContent from '../lib/MarkdownContent';
 import type { AppTheme, StudyMode } from '../types';
 
@@ -192,16 +192,6 @@ export const WhiteboardSteps: React.FC<WhiteboardStepsProps> = ({ board, current
     setStepIndex(Math.max(0, Math.min(activeBoard.steps.length - 1, nextStep)));
   };
 
-  const repeatStep = () => {
-    const spoken = step.speechText || activeBoard.speechText || `${step.title}. ${step.explanation.replace(/[`*_#$]/g, ' ').replace(/\s+/g, ' ').slice(0, 1500)}`;
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(spoken);
-      utterance.lang = lang === 'el' ? 'el-GR' : 'en-US';
-      window.speechSynthesis.speak(utterance);
-    }
-  };
-
   const submitStudentInput = async (action: 'question' | 'check') => {
     const responseText = studentInput.trim();
     if (!responseText || isSubmitting) return;
@@ -333,9 +323,6 @@ export const WhiteboardSteps: React.FC<WhiteboardStepsProps> = ({ board, current
           </button>
           <button type="button" onClick={() => void copyBoard()} className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-xs ${isLightBoard ? 'border-slate-300 text-slate-700' : 'border-white/10 text-slate-300'}`}>
             <Copy className="h-3.5 w-3.5" />{lang === 'el' ? 'Αντιγραφή' : 'Copy'}
-          </button>
-          <button type="button" onClick={repeatStep} className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-xs ${isLightBoard ? 'border-slate-300 text-slate-700' : 'border-white/10 text-slate-300 hover:text-white'}`}>
-            <Volume2 className="h-3.5 w-3.5" />{lang === 'el' ? 'Επανάληψη' : 'Repeat'}
           </button>
           <button type="button" onClick={() => onAskSimpler(`${lang === 'el' ? 'Εξήγησε πιο απλά, με μικρά βήματα, το βήμα' : 'Explain this step more simply in small steps'} «${step.title}»: ${step.explanation}`, 'whiteboard')} className={`inline-flex items-center gap-1 rounded-lg border border-emerald-400/20 px-2.5 py-2 text-xs ${isLightBoard ? 'text-emerald-800 hover:bg-emerald-50' : 'text-emerald-200 hover:bg-emerald-400/10'}`}>
             <WandSparkles className="h-3.5 w-3.5" />{lang === 'el' ? 'Πιο απλά' : 'Simpler'}

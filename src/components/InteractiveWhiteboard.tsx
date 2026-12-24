@@ -1,9 +1,31 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Maximize2, Minimize2, Pause, PenLine, Play, RotateCcw, Volume2, VolumeX, ZoomIn, ZoomOut, LocateFixed } from 'lucide-react';
+import {
+  ArrowRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  FastForward,
+  Lightbulb,
+  ListChecks,
+  LocateFixed,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  RotateCcw,
+  Sparkles,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import MarkdownContent from '../lib/MarkdownContent';
 import { prepareMarkdown } from '../lib/markdown';
 import type { AppTheme } from '../types';
-import type { InteractiveWhiteboardData, InteractiveWhiteboardStep } from '../utils/interactiveWhiteboardParser';
+import type {
+  InteractiveWhiteboardData,
+  InteractiveWhiteboardStep,
+  MoleculeAtom,
+  MoleculeBond,
+} from '../utils/interactiveWhiteboardParser';
 
 interface InteractiveWhiteboardProps {
   board: InteractiveWhiteboardData;
@@ -13,42 +35,72 @@ interface InteractiveWhiteboardProps {
   onActiveStepChange?: (step: InteractiveWhiteboardStep, index: number) => void;
 }
 
-const CARD_WIDTH = 470;
-const CANVAS_WIDTH = 1360;
-const ROW_GAP = 520;
-const VOICES = {
-  nestoras: 'el-GR-NestorasNeural',
-  athina: 'el-GR-AthinaNeural',
+type QuizPhase =
+  | 'initial'
+  | 'exiting-correct'
+  | 'exiting-wrong'
+  | 'retry-quiz'
+  | 'retry-tip'
+  | 'retry-exiting'
+  | 'done';
+
+const SPEED_OPTIONS = [0.6, 1, 1.5] as const;
+
+const ACCENT_PALETTE = [
+  { border: 'border-cyan-400/35', bg: 'bg-cyan-950/20', badge: 'bg-cyan-400/20 text-cyan-200 border-cyan-400/40', heading: 'text-cyan-200' },
+  { border: 'border-amber-400/35', bg: 'bg-amber-950/20', badge: 'bg-amber-400/20 text-amber-200 border-amber-400/40', heading: 'text-amber-200' },
+  { border: 'border-emerald-400/35', bg: 'bg-emerald-950/20', badge: 'bg-emerald-400/20 text-emerald-200 border-emerald-400/40', heading: 'text-emerald-200' },
+  { border: 'border-rose-400/35', bg: 'bg-rose-950/20', badge: 'bg-rose-400/20 text-rose-200 border-rose-400/40', heading: 'text-rose-200' },
+  { border: 'border-violet-400/35', bg: 'bg-violet-950/20', badge: 'bg-violet-400/20 text-violet-200 border-violet-400/40', heading: 'text-violet-200' },
+] as const;
+
+const HIGHLIGHT_STYLES = {
+  emerald: 'bg-emerald-400/15 text-emerald-100 border-emerald-400/40',
+  sky: 'bg-sky-400/15 text-sky-100 border-sky-400/40',
+  amber: 'bg-amber-400/15 text-amber-100 border-amber-400/40',
+  rose: 'bg-rose-400/15 text-rose-100 border-rose-400/40',
 } as const;
-const emphasisStyles = [
-  'font-bold text-yellow-100 underline decoration-yellow-300 decoration-2 underline-offset-4',
-  'font-bold text-cyan-100 underline decoration-cyan-300 decoration-2 underline-offset-4',
-  'font-bold text-emerald-100 underline decoration-emerald-300 decoration-2 underline-offset-4',
-  'font-bold text-pink-100 underline decoration-pink-300 decoration-2 underline-offset-4',
-];
-const highlightStyles = {
-  emerald: { badge: 'font-bold text-emerald-100 underline decoration-emerald-300 decoration-2 underline-offset-4', svg: '#34d399' },
-  sky: { badge: 'font-bold text-sky-100 underline decoration-sky-300 decoration-2 underline-offset-4', svg: '#38bdf8' },
-  amber: { badge: 'font-bold text-amber-100 underline decoration-amber-300 decoration-2 underline-offset-4', svg: '#fbbf24' },
-  rose: { badge: 'font-bold text-rose-100 underline decoration-rose-300 decoration-2 underline-offset-4', svg: '#fb7185' },
-} as const;
-const answerBadgeStyles = [
-  'bg-sky-300/15 text-sky-100',
-  'bg-emerald-300/15 text-emerald-100',
-  'bg-amber-300/15 text-amber-100',
-  'bg-pink-300/15 text-pink-100',
+
+const ANSWER_BADGE_STYLES = [
+  'bg-sky-400/20 text-sky-100 border-sky-300/40',
+  'bg-emerald-400/20 text-emerald-100 border-emerald-300/40',
+  'bg-amber-400/20 text-amber-100 border-amber-300/40',
+  'bg-rose-400/20 text-rose-100 border-rose-300/40',
 ];
 
-function getHighlightStyle(color: unknown) {
-  if (color === 'emerald') return highlightStyles.emerald;
-  if (color === 'amber') return highlightStyles.amber;
-  if (color === 'rose') return highlightStyles.rose;
-  return highlightStyles.sky;
+function getHighlightBadgeClass(color: unknown): string {
+  if (color === 'emerald') return HIGHLIGHT_STYLES.emerald;
+  if (color === 'amber') return HIGHLIGHT_STYLES.amber;
+  if (color === 'rose') return HIGHLIGHT_STYLES.rose;
+  return HIGHLIGHT_STYLES.sky;
 }
 
-function cleanBoardText(text: string): string {
+function getStepLabel(step: InteractiveWhiteboardStep, index: number, total: number, lang: 'el' | 'en'): string {
+  if (step.label && step.label.trim()) return step.label.trim();
+  if (index === 0) return lang === 'el' ? 'Κεντρική Ιδέα' : 'Core Idea';
+  if (index === total - 1 && total > 2) return lang === 'el' ? 'Σύνοψη' : 'Summary';
+  if (step.visual?.type === 'molecule') return lang === 'el' ? 'Μοριακή Δομή' : 'Structure';
+  if (step.visual?.type === 'reaction') return lang === 'el' ? 'Αντίδραση' : 'Reaction';
+  if (index === 1) return lang === 'el' ? 'Δομή / Τύπος' : 'Structure / Formula';
+  return lang === 'el' ? 'Βήμα-Βήμα' : 'Step';
+}
+
+function getElementColor(element: string, customColor?: string): string {
+  if (customColor) return customColor;
+  const clean = element.replace(/[\d₀-₉+-]/g, '').trim();
+  if (/^O/i.test(clean)) return '#fb7185';
+  if (/^N/i.test(clean)) return '#818cf8';
+  if (/^(Cl|F|Br|I)/i.test(clean)) return '#34d399';
+  if (/^S/i.test(clean)) return '#fbbf24';
+  if (/^H$/i.test(clean)) return '#7dd3fc';
+  if (/^R/i.test(clean)) return '#fcd34d';
+  if (/^C/i.test(clean)) return '#f8fafc';
+  return '#a5f3fc';
+}
+
+function cleanBoardText(text: unknown): string {
+  if (typeof text !== 'string') return '';
   try {
-    if (typeof text !== 'string') return '';
     const normalizedText = text
       .replace(/\\\\r\\\\n/g, '\n')
       .replace(/\\\\n/g, '\n')
@@ -68,160 +120,21 @@ function cleanBoardText(text: string): string {
       .map((line) => line.replace(removableLabel, '').trim())
       .filter(Boolean);
     return [...new Set(lines)].join('\n').trim();
-  } catch (error) {
-    console.error('Could not parse whiteboard text:', error);
+  } catch {
     return '';
   }
 }
 
-function safePrepareBoardText(text: string, fallback: string): string {
+function safePrepareBoardText(text: unknown, fallback: string): string {
   try {
     return prepareMarkdown(cleanBoardText(text) || fallback);
-  } catch (error) {
-    console.error('Could not prepare whiteboard text:', error);
+  } catch {
     return fallback;
   }
 }
 
-class WhiteboardRenderBoundary extends React.Component<
-  { children: React.ReactNode; fallback: string },
-  { hasError: boolean }
-> {
-  state = { hasError: false };
-
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-
-  componentDidCatch(error: Error) {
-    console.error('Could not render whiteboard step:', error);
-  }
-
-  render() {
-    return this.state.hasError ? <p className="text-sm text-slate-300">{this.props.fallback}</p> : this.props.children;
-  }
-}
-
-function prepareSpeechText(text: string): string {
-  return text
-    .replace(/Δ([A-Za-z])/g, 'δέλτα $1')
-    .replace(/(^|[^\p{L}\p{N}_])Δ(?=$|[^\p{L}\p{N}_])/gu, '$1δέλτα')
-    .replace(/Δέλτα/g, 'δέλτα');
-}
-
-function getStepZone(step: InteractiveWhiteboardStep, index: number, total: number) {
-  if (step.zone) return step.zone;
-  if (index === 0) return 'header';
-  if (index === total - 1) return 'bottom-summary';
-  return (step.visual?.type && step.visual.type !== 'none') || step.diagram ? 'left-visual' : 'right-math';
-}
-
-function getStepPosition(index: number, step: InteractiveWhiteboardStep, steps: InteractiveWhiteboardStep[]) {
-  const zone = getStepZone(step, index, steps.length);
-  const row = steps.slice(0, index).filter((previous, previousIndex) => getStepZone(previous, previousIndex, steps.length) === zone).length;
-  if (zone === 'header') return { x: 90, y: 70 + row * 150, width: CANVAS_WIDTH - 180, zone };
-  if (zone === 'left-visual') return { x: 90, y: 230 + row * ROW_GAP, width: CARD_WIDTH, zone };
-  if (zone === 'right-math') return { x: 720, y: 230 + row * ROW_GAP, width: CARD_WIDTH, zone };
-  return { x: 90, y: 880 + row * ROW_GAP, width: CANVAS_WIDTH - 180, zone };
-}
-
-function WhiteboardVisual({ step, id, lang }: { step: InteractiveWhiteboardStep; id: string; lang: 'el' | 'en' }) {
-  try {
-  const visual = step.visual;
-  if ((!visual || visual.type === 'none') && !step.diagram) return null;
-
-  if (visual?.type === 'triangle' && visual.triangle) {
-    const triangle = visual.triangle;
-    const oppositeColor = triangle.opposite?.color || '#38bdf8';
-    const adjacentColor = triangle.adjacent?.color || '#34d399';
-    const hypotenuseColor = triangle.hypotenuse?.color || '#fbbf24';
-    return (
-      <svg viewBox="0 0 460 280" className="w-full" role="img" aria-label={lang === 'el' ? 'Γεωμετρικό σχήμα' : 'Geometry diagram'}>
-        {triangle.contextScene === 'tree-shadow' && (
-          <g stroke="#86efac" strokeWidth="3" fill="none">
-            <path d="M25 242H430M48 242V110M15 130L48 88L81 130Z" />
-            <circle cx="380" cy="50" r="20" fill="#fbbf24" stroke="none" />
-            <path d="M65 120L300 242" stroke="#fbbf24" strokeDasharray="7 7" />
-          </g>
-        )}
-        {triangle.contextScene === 'ramp' && <path d="M28 245H420L95 70Z" fill="#0f172a" stroke="#94a3b8" strokeWidth="2" />}
-        <path d="M80 55V220H370Z" fill="rgba(15,23,42,.35)" stroke="#94a3b8" strokeWidth="2" />
-        {triangle.rightAngle && <path d="M80 220V190H110" fill="none" stroke="#e2e8f0" strokeWidth="2" />}
-        <path d="M80 68V220" stroke={oppositeColor} strokeWidth="5" />
-        <path d="M80 220H370" stroke={adjacentColor} strokeWidth="5" />
-        <path d="M80 68L370 220" stroke={hypotenuseColor} strokeWidth="5" />
-        <path d="M334 220A36 36 0 0 0 339 204" fill="none" stroke="#f8fafc" strokeWidth="2" />
-        <text x="345" y="205" fill="#f8fafc" fontSize="18">{triangle.angleLabel || 'θ'}</text>
-        <text x="55" y="145" fill={oppositeColor} fontSize="15" fontWeight="700">{triangle.opposite?.label || (lang === 'el' ? 'απέναντι' : 'opposite')}</text>
-        <text x="195" y="245" fill={adjacentColor} fontSize="15" fontWeight="700">{triangle.adjacent?.label || (lang === 'el' ? 'προσκειμένη' : 'adjacent')}</text>
-        <text x="210" y="122" fill={hypotenuseColor} fontSize="15" fontWeight="700">{triangle.hypotenuse?.label || (lang === 'el' ? 'υποτείνουσα' : 'hypotenuse')}</text>
-      </svg>
-    );
-  }
-
-  if (visual?.type === 'bars' && visual.bars) {
-    const total = Math.min(24, Math.max(1, Math.floor(Number(visual.bars.total) || 1)));
-    const filled = Math.min(total, Math.max(0, Math.floor(Number(visual.bars.filled) || 0)));
-    const { label, color } = visual.bars;
-    const segmentWidth = 390 / total;
-    return (
-      <svg viewBox="0 0 440 115" className="w-full" role="img" aria-label={lang === 'el' ? 'Ράβδος κλάσματος' : 'Fraction bar'}>
-        {Array.from({ length: total }, (_, index) => (
-          <rect key={index} x={24 + index * segmentWidth} y="30" width={segmentWidth - 2} height="48" rx="4" fill={index < filled ? color || '#38bdf8' : '#1e293b'} stroke="#94a3b8" strokeWidth="1" />
-        ))}
-        <text x="24" y="101" fill="#e2e8f0" fontSize="15">{label || `${filled}/${total}`}</text>
-      </svg>
-    );
-  }
-
-  const allNodes: Array<{ id: string; label: string; color?: string }> = visual?.type === 'diagram'
-    ? visual.nodes || []
-    : (step.diagram?.nodes || []).map((node) => ({ id: node.id, label: node.label }));
-  const nodes = allNodes.slice(0, 24);
-  const allEdges = visual?.type === 'diagram'
-    ? visual.edges || []
-    : (step.diagram?.links || []).map((link) => ({ from: link.from, to: link.to, label: link.label }));
-  const edges = allEdges.slice(0, 64);
-  if (nodes.length === 0) return null;
-  const positioned = nodes.map((node, index) => ({
-    node,
-    x: 70 + (index % 3) * 145,
-    y: 42 + Math.floor(index / 3) * 76,
-  }));
-  const height = Math.max(130, Math.ceil(positioned.length / 3) * 76 + 35);
-  return (
-    <svg viewBox={`0 0 460 ${height}`} className="w-full" role="img" aria-label={lang === 'el' ? 'Διάγραμμα εννοιών' : 'Concept diagram'}>
-      <defs><marker id={`flow-arrow-${id}`} markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M1 1.5L7 4.5L1 7.5" fill="none" stroke="#8bd8ce" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></marker></defs>
-      {edges.map((edge, index) => {
-        const from = positioned.find(({ node }) => node.id === edge.from);
-        const to = positioned.find(({ node }) => node.id === edge.to);
-        if (!from || !to) return null;
-        const direction = to.x >= from.x ? 1 : -1;
-        const startX = from.x + direction * 52;
-        const endX = to.x - direction * 52;
-        const middleX = (startX + endX) / 2;
-        return (
-          <g key={`${edge.from}-${edge.to}-${index}`}>
-            <path d={`M ${startX} ${from.y} C ${middleX} ${from.y - 28}, ${middleX} ${to.y + 28}, ${endX} ${to.y}`} fill="none" stroke="#8bd8ce" strokeWidth="2.5" strokeLinecap="round" markerEnd={`url(#flow-arrow-${id})`} />
-            {edge.label && <text x={middleX} y={(from.y + to.y) / 2 - 8} textAnchor="middle" fill="#cbd5e1" fontSize="9">{edge.label}</text>}
-          </g>
-        );
-      })}
-      {positioned.map(({ node, x, y }, index) => (
-        <g key={node.id} style={{ animation: `whiteboard-node-in 420ms ease-out ${Math.min(index * 70, 700)}ms both` }}>
-          <text x={x} y={y + 4} textAnchor="middle" fill={node.color || (index % 2 ? '#a5d9ef' : '#b5e5c4')} fontSize="12" fontWeight="600">{typeof node.label === 'string' ? (node.label.length > 17 ? `${node.label.slice(0, 16)}…` : node.label) : 'Έννοια'}</text>
-          <path d={`M ${x - 40} ${y + 14} Q ${x} ${y + 19 + (index % 2 ? 2 : -2)} ${x + 40} ${y + 14}`} fill="none" stroke={node.color || '#f6d995'} strokeOpacity=".8" strokeWidth="2" strokeLinecap="round" />
-        </g>
-      ))}
-    </svg>
-  );
-  } catch (error) {
-    console.error('Could not render whiteboard visual:', error);
-    return <p className="mt-2 text-sm text-slate-300">{lang === 'el' ? 'Το σχήμα δεν είναι διαθέσιμο.' : 'This visual is unavailable.'}</p>;
-  }
-}
-
-function tokenizeForTypewriter(text: string): string[] {
+// Smooth character-by-character chunks (keeps $...$ math atomic so KaTeX never flickers).
+function tokenizeForHandwriting(text: string): string[] {
   const tokens: string[] = [];
   let index = 0;
   while (index < text.length) {
@@ -236,12 +149,402 @@ function tokenizeForTypewriter(text: string): string[] {
         continue;
       }
     }
-    const remaining = text.slice(index);
-    const chunk = remaining.match(/^(?:\s+|[^\s$]+(?:\s+|$))/)?.[0] || text[index];
-    tokens.push(chunk);
-    index += chunk.length;
+    const ch = text[index];
+    tokens.push(ch);
+    index += 1;
   }
   return tokens;
+}
+
+/** Realistic angled pencil SVG cursor with live glowing ink nib */
+function ProfessorPencilCursor() {
+  return (
+    <span className="relative ml-0.5 inline-flex items-end align-baseline" aria-hidden="true">
+      <span className="absolute -bottom-0.5 -left-0.5 size-2 rounded-full bg-amber-300/90 blur-[1px] animate-ink-dot" />
+      <svg
+        viewBox="0 0 28 28"
+        className="h-6 w-6 -translate-y-0.5 drop-shadow-[0_2px_8px_rgba(251,191,36,0.55)] animate-pencil-write"
+      >
+        {/* Eraser */}
+        <path d="M19.5 3.5L24.5 8.5L22.2 10.8L17.2 5.8Z" fill="#fb7185" stroke="#fecdd3" strokeWidth="0.8" />
+        {/* Brass ferrule */}
+        <path d="M17.2 5.8L22.2 10.8L20.3 12.7L15.3 7.7Z" fill="#cbd5e1" stroke="#e2e8f0" strokeWidth="0.6" />
+        {/* Painted yellow-amber body */}
+        <path d="M15.3 7.7L20.3 12.7L9.5 23.5L4.5 18.5Z" fill="#fbbf24" stroke="#92400e" strokeWidth="0.7" />
+        <path d="M16.4 8.8L19.1 11.5L8.4 22.3L5.6 19.6Z" fill="#fcd34d" opacity="0.65" />
+        {/* Sharpened wood cone */}
+        <path d="M4.5 18.5L9.5 23.5L2.2 25.8Z" fill="#fde68a" stroke="#b45309" strokeWidth="0.6" />
+        {/* Graphite tip */}
+        <path d="M2.2 25.8L4.9 24.9L3.1 23.1Z" fill="#0f172a" />
+      </svg>
+    </span>
+  );
+}
+
+class WhiteboardRenderBoundary extends React.Component<
+  { children: React.ReactNode; fallback: string },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    return this.state.hasError ? <p className="text-sm text-slate-300">{this.props.fallback}</p> : this.props.children;
+  }
+}
+
+function MoleculeSketch({
+  molecule,
+  lang,
+}: {
+  molecule: { name?: string; formula?: string; atoms: MoleculeAtom[]; bonds: MoleculeBond[] };
+  lang: 'el' | 'en';
+}) {
+  const width = 460;
+  const height = 220;
+  const px = (x: number) => 24 + (x / 100) * (width - 48);
+  const py = (y: number) => 18 + (y / 100) * (height - 54);
+  const atomById = new Map(molecule.atoms.map((atom) => [atom.id, atom]));
+
+  return (
+    <figure className="space-y-2">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="mx-auto w-full max-w-lg"
+        role="img"
+        aria-label={molecule.name || molecule.formula || (lang === 'el' ? 'Χημική δομή' : 'Chemical structure')}
+      >
+        {/* Bonds rendered with animated chalk-draw stroke and true single/double/triple offsets */}
+        {molecule.bonds.map((bond, bondIdx) => {
+          const a = atomById.get(bond.from);
+          const b = atomById.get(bond.to);
+          if (!a || !b) return null;
+          const x1 = px(a.x);
+          const y1 = py(a.y);
+          const x2 = px(b.x);
+          const y2 = py(b.y);
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const len = Math.hypot(dx, dy) || 1;
+          const nx = -dy / len;
+          const ny = dx / len;
+          const offsets = bond.order === 3 ? [-6, 0, 6] : bond.order === 2 ? [-4.2, 4.2] : [0];
+          const stroke = bond.color || (bond.order === 2 ? '#fbbf24' : bond.order === 3 ? '#38bdf8' : '#e2e8f0');
+
+          return (
+            <g key={`${bond.from}-${bond.to}-${bondIdx}`}>
+              {offsets.map((offset, lineIdx) => (
+                <line
+                  key={lineIdx}
+                  pathLength={1}
+                  x1={x1 + nx * offset}
+                  y1={y1 + ny * offset}
+                  x2={x2 + nx * offset}
+                  y2={y2 + ny * offset}
+                  stroke={stroke}
+                  strokeWidth={bond.order === 1 ? 3.2 : 2.6}
+                  strokeLinecap="round"
+                  className="chalk-draw"
+                  style={{ animationDelay: `${bondIdx * 180 + lineIdx * 70}ms` }}
+                />
+              ))}
+            </g>
+          );
+        })}
+
+        {/* Atoms with dark backing halo so bonds cleanly stop behind element symbols */}
+        {molecule.atoms.map((atom, atomIdx) => {
+          const cx = px(atom.x);
+          const cy = py(atom.y);
+          const color = getElementColor(atom.element, atom.color);
+          const text = atom.label || atom.element;
+          const pillW = Math.max(32, text.length * 11 + 14);
+          return (
+            <g
+              key={atom.id}
+              style={{ animation: `whiteboard-node-in 320ms ease-out ${Math.min(atomIdx * 90, 600)}ms both` }}
+            >
+              <rect
+                x={cx - pillW / 2}
+                y={cy - 15}
+                width={pillW}
+                height={30}
+                rx={12}
+                fill="#071420"
+                stroke={color}
+                strokeWidth="2"
+                strokeOpacity="0.7"
+              />
+              <text
+                x={cx}
+                y={cy + 5}
+                textAnchor="middle"
+                fill={color}
+                fontSize={text.length > 4 ? '12' : '15'}
+                fontWeight="800"
+                className="font-handwriting"
+              >
+                {text}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+
+      {(molecule.name || molecule.formula) && (
+        <figcaption className="font-handwriting flex flex-wrap items-center justify-center gap-2 text-center text-xs sm:text-sm">
+          {molecule.name && <span className="font-bold text-amber-200">{molecule.name}</span>}
+          {molecule.formula && (
+            <span className="rounded-md border border-cyan-400/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-xs font-bold text-cyan-200">
+              {molecule.formula}
+            </span>
+          )}
+        </figcaption>
+      )}
+    </figure>
+  );
+}
+
+function ReactionSketch({
+  reaction,
+  id,
+  lang,
+}: {
+  reaction: {
+    reactants: Array<{ formula: string; name?: string; color?: string }>;
+    products: Array<{ formula: string; name?: string; color?: string }>;
+    condition?: string;
+    note?: string;
+  };
+  id: string;
+  lang: 'el' | 'en';
+}) {
+  return (
+    <div className="space-y-2.5 py-1">
+      <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
+        {/* Reactants */}
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          {reaction.reactants.map((species, idx) => (
+            <React.Fragment key={`r-${idx}-${species.formula}`}>
+              {idx > 0 && <span className="font-handwriting text-base font-black text-amber-300">+</span>}
+              <div
+                className="rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 py-2 text-center shadow-sm"
+                style={{ animation: `whiteboard-node-in 320ms ease-out ${idx * 110}ms both` }}
+              >
+                <div className="font-mono text-sm font-black" style={{ color: species.color || '#bae6fd' }}>
+                  {species.formula}
+                </div>
+                {species.name && (
+                  <div className="font-handwriting mt-0.5 text-[11px] text-sky-100/80">{species.name}</div>
+                )}
+              </div>
+            </React.Fragment>
+          ))}
+        </div>
+
+        {/* Animated chalk reaction arrow with condition */}
+        <div className="flex min-w-24 flex-col items-center px-1">
+          {reaction.condition && (
+            <span className="font-handwriting mb-0.5 text-center text-[11px] font-bold text-amber-200">
+              {reaction.condition}
+            </span>
+          )}
+          <svg viewBox="0 0 96 20" className="h-5 w-24" role="img" aria-label={lang === 'el' ? 'Βέλος αντίδρασης' : 'Reaction arrow'}>
+            <defs>
+              <marker id={`rxn-arrow-${id}`} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                <path d="M1 1L7 4L1 7" fill="none" stroke="#fbbf24" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </marker>
+            </defs>
+            <path
+              pathLength={1}
+              d="M4 10H88"
+              stroke="#fbbf24"
+              strokeWidth="3"
+              strokeLinecap="round"
+              markerEnd={`url(#rxn-arrow-${id})`}
+              className="chalk-draw"
+              style={{ animationDelay: '220ms' }}
+            />
+          </svg>
+        </div>
+
+        {/* Products */}
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          {reaction.products.map((species, idx) => (
+            <React.Fragment key={`p-${idx}-${species.formula}`}>
+              {idx > 0 && <span className="font-handwriting text-base font-black text-emerald-300">+</span>}
+              <div
+                className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 text-center shadow-sm"
+                style={{ animation: `whiteboard-node-in 320ms ease-out ${320 + idx * 120}ms both` }}
+              >
+                <div className="font-mono text-sm font-black" style={{ color: species.color || '#a7f3d0' }}>
+                  {species.formula}
+                </div>
+                {species.name && (
+                  <div className="font-handwriting mt-0.5 text-[11px] text-emerald-100/80">{species.name}</div>
+                )}
+              </div>
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+
+      {reaction.note && (
+        <p className="font-handwriting text-center text-xs text-amber-200/90">{reaction.note}</p>
+      )}
+    </div>
+  );
+}
+
+function WhiteboardVisual({ step, id, lang }: { step: InteractiveWhiteboardStep; id: string; lang: 'el' | 'en' }) {
+  try {
+    const visual = step.visual;
+    if ((!visual || visual.type === 'none') && !step.diagram) return null;
+
+    if (visual?.type === 'molecule' && visual.molecule) {
+      return <MoleculeSketch molecule={visual.molecule} lang={lang} />;
+    }
+
+    if (visual?.type === 'reaction' && visual.reaction) {
+      return <ReactionSketch reaction={visual.reaction} id={id} lang={lang} />;
+    }
+
+    if (visual?.type === 'triangle' && visual.triangle) {
+      const triangle = visual.triangle;
+      const oppositeColor = triangle.opposite?.color || '#38bdf8';
+      const adjacentColor = triangle.adjacent?.color || '#34d399';
+      const hypotenuseColor = triangle.hypotenuse?.color || '#fbbf24';
+      return (
+        <svg viewBox="0 0 460 270" className="mx-auto w-full max-w-md" role="img" aria-label={lang === 'el' ? 'Γεωμετρικό σχήμα' : 'Geometry diagram'}>
+          {triangle.contextScene === 'tree-shadow' && (
+            <g stroke="#86efac" strokeWidth="3" fill="none">
+              <path pathLength={1} d="M25 232H430M48 232V104M15 124L48 82L81 124Z" className="chalk-draw" />
+              <circle cx="380" cy="48" r="20" fill="#fbbf24" stroke="none" />
+              <path pathLength={1} d="M65 114L300 232" stroke="#fbbf24" strokeDasharray="7 7" />
+            </g>
+          )}
+          {triangle.contextScene === 'ramp' && <path pathLength={1} d="M28 235H420L95 66Z" fill="#0f172a" stroke="#94a3b8" strokeWidth="2" className="chalk-draw" />}
+          <path d="M80 48V212H370Z" fill="rgba(15,23,42,.35)" stroke="none" />
+          {triangle.rightAngle && <path pathLength={1} d="M80 212V182H110" fill="none" stroke="#e2e8f0" strokeWidth="2.5" className="chalk-draw" style={{ animationDelay: '350ms' }} />}
+          <path pathLength={1} d="M80 60V212" stroke={oppositeColor} strokeWidth="6" strokeLinecap="round" className="chalk-draw" />
+          <path pathLength={1} d="M80 212H370" stroke={adjacentColor} strokeWidth="6" strokeLinecap="round" className="chalk-draw" style={{ animationDelay: '180ms' }} />
+          <path pathLength={1} d="M80 60L370 212" stroke={hypotenuseColor} strokeWidth="6" strokeLinecap="round" className="chalk-draw" style={{ animationDelay: '360ms' }} />
+          <path pathLength={1} d="M332 212A38 38 0 0 0 338 195" fill="none" stroke="#f8fafc" strokeWidth="2" className="chalk-draw" style={{ animationDelay: '480ms' }} />
+          <text x="344" y="198" fill="#f8fafc" fontSize="18" fontWeight="700" className="font-handwriting">{triangle.angleLabel || 'θ'}</text>
+          <text x="14" y="138" fill={oppositeColor} fontSize="15" fontWeight="800" className="font-handwriting">{triangle.opposite?.label || (lang === 'el' ? 'απέναντι' : 'opposite')}</text>
+          <text x="188" y="240" fill={adjacentColor} fontSize="15" fontWeight="800" className="font-handwriting">{triangle.adjacent?.label || (lang === 'el' ? 'προσκ.' : 'adj.')}</text>
+          <text x="215" y="114" fill={hypotenuseColor} fontSize="15" fontWeight="800" className="font-handwriting">{triangle.hypotenuse?.label || (lang === 'el' ? 'υποτ.' : 'hyp.')}</text>
+        </svg>
+      );
+    }
+
+    if (visual?.type === 'bars' && visual.bars) {
+      const total = Math.min(24, Math.max(1, Math.floor(Number(visual.bars.total) || 1)));
+      const filled = Math.min(total, Math.max(0, Math.floor(Number(visual.bars.filled) || 0)));
+      const { label, color } = visual.bars;
+      const segmentWidth = 390 / total;
+      return (
+        <svg viewBox="0 0 440 112" className="mx-auto w-full max-w-md" role="img" aria-label={lang === 'el' ? 'Ράβδος κλάσματος' : 'Fraction bar'}>
+          {Array.from({ length: total }, (_, index) => (
+            <rect
+              key={index}
+              x={24 + index * segmentWidth}
+              y="26"
+              width={Math.max(4, segmentWidth - 3)}
+              height="48"
+              rx="6"
+              fill={index < filled ? color || '#38bdf8' : '#1e293b'}
+              stroke={index < filled ? '#e0f2fe' : '#475569'}
+              strokeWidth="1.5"
+              style={{ animation: `whiteboard-node-in 260ms ease-out ${index * 65}ms both` }}
+            />
+          ))}
+          <text x="24" y="98" fill="#fde68a" fontSize="15" fontWeight="700" className="font-handwriting">{label || `${filled}/${total}`}</text>
+        </svg>
+      );
+    }
+
+    const allNodes: Array<{ id: string; label: string; color?: string }> = visual?.type === 'diagram'
+      ? visual.nodes || []
+      : (step.diagram?.nodes || []).map((node) => ({ id: node.id, label: node.label }));
+    const nodes = allNodes.slice(0, 18);
+    const allEdges = visual?.type === 'diagram'
+      ? visual.edges || []
+      : (step.diagram?.links || []).map((link) => ({ from: link.from, to: link.to, label: link.label }));
+    const edges = allEdges.slice(0, 32);
+    if (nodes.length === 0) return null;
+
+    const cols = Math.min(3, Math.max(1, nodes.length));
+    const positioned = nodes.map((node, index) => ({
+      node,
+      x: cols === 1 ? 230 : cols === 2 ? 120 + (index % 2) * 220 : 80 + (index % 3) * 150,
+      y: 46 + Math.floor(index / cols) * 82,
+    }));
+    const height = Math.max(106, Math.ceil(positioned.length / cols) * 82 + 24);
+    const nodeColors = ['#38bdf8', '#34d399', '#fbbf24', '#fb7185', '#a78bfa'];
+
+    return (
+      <svg viewBox={`0 0 460 ${height}`} className="mx-auto w-full max-w-md" role="img" aria-label={lang === 'el' ? 'Διάγραμμα εννοιών' : 'Concept diagram'}>
+        <defs>
+          <marker id={`flow-arrow-${id}`} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+            <path d="M1 1L7 4L1 7" fill="none" stroke="#67e8f9" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          </marker>
+        </defs>
+        {edges.map((edge, index) => {
+          const from = positioned.find(({ node }) => node.id === edge.from);
+          const to = positioned.find(({ node }) => node.id === edge.to);
+          if (!from || !to) return null;
+          const dx = to.x - from.x;
+          const dy = to.y - from.y;
+          const midX = (from.x + to.x) / 2;
+          const midY = (from.y + to.y) / 2;
+          const curve = Math.abs(dy) < 10 ? -24 : 0;
+          const startX = from.x + (Math.abs(dx) > 10 ? Math.sign(dx) * 44 : 0);
+          const endX = to.x - (Math.abs(dx) > 10 ? Math.sign(dx) * 44 : 0);
+          const startY = from.y + (Math.abs(dy) > 10 ? Math.sign(dy) * 18 : 0);
+          const endY = to.y - (Math.abs(dy) > 10 ? Math.sign(dy) * 18 : 0);
+          return (
+            <g key={`${edge.from}-${edge.to}-${index}`}>
+              <path
+                pathLength={1}
+                d={`M ${startX} ${startY} Q ${midX} ${midY + curve} ${endX} ${endY}`}
+                fill="none"
+                stroke="#67e8f9"
+                strokeOpacity="0.9"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                markerEnd={`url(#flow-arrow-${id})`}
+                className="chalk-draw"
+                style={{ animationDelay: `${160 + index * 140}ms` }}
+              />
+              {edge.label && (
+                <text x={midX} y={midY + curve - 6} textAnchor="middle" fill="#cbd5e1" fontSize="10" fontWeight="600" className="font-handwriting">
+                  {edge.label.slice(0, 18)}
+                </text>
+              )}
+            </g>
+          );
+        })}
+        {positioned.map(({ node, x, y }, index) => {
+          const color = node.color || nodeColors[index % nodeColors.length];
+          const label = typeof node.label === 'string'
+            ? (node.label.length > 16 ? `${node.label.slice(0, 15)}…` : node.label)
+            : '•';
+          return (
+            <g key={node.id} style={{ animation: `whiteboard-node-in 380ms ease-out ${Math.min(index * 110, 550)}ms both` }}>
+              <rect x={x - 56} y={y - 18} width="112" height="36" rx="12" fill="rgba(15,23,42,0.92)" stroke={color} strokeWidth="2.2" />
+              <text x={x} y={y + 4} textAnchor="middle" fill={color} fontSize="12" fontWeight="700" className="font-handwriting">{label}</text>
+            </g>
+          );
+        })}
+      </svg>
+    );
+  } catch {
+    return null;
+  }
 }
 
 export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
@@ -251,38 +554,6 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   isActive = true,
   onActiveStepChange,
 }) => {
-  const [stepIndex, setStepIndex] = useState(0);
-  const [replayKey, setReplayKey] = useState(0);
-  const [typedBoard, setTypedBoard] = useState('');
-  const [completedSteps, setCompletedSteps] = useState<Set<number>>(() => new Set());
-  const [isPlaying, setIsPlaying] = useState(true);
-  const [isMuted, setIsMuted] = useState(false);
-  const [voice, setVoice] = useState<keyof typeof VOICES>('athina');
-  const [speechRate, setSpeechRate] = useState(1);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 24, y: 20 });
-  const [isDragging, setIsDragging] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [checkAnswers, setCheckAnswers] = useState<Record<number, number>>({});
-  const playRef = useRef(true);
-  const mutedRef = useRef(false);
-  const speechRateRef = useRef(1);
-  const writingDoneRef = useRef(false);
-  const speechDoneRef = useRef(false);
-  const writingTimerRef = useRef<number | null>(null);
-  const advanceTimerRef = useRef<number | null>(null);
-  const speechWatchdogRef = useRef<number | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioUrlRef = useRef<string | null>(null);
-  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
-  const sessionRef = useRef(0);
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const activeStepElementRef = useRef<HTMLElement | null>(null);
-  const dragRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
-  const panRef = useRef(pan);
-  const checkAnsweredRef = useRef(false);
-  const checkAnswersRef = useRef<Record<number, number>>({});
-  const diagramId = useId().replace(/:/g, '');
   const steps = useMemo(
     () => Array.isArray(board?.steps)
       ? board.steps.filter((step): step is InteractiveWhiteboardStep => Boolean(step && typeof step === 'object'))
@@ -290,231 +561,138 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     [board?.steps],
   );
   const stepCount = Math.max(steps.length, 1);
-  const currentStepIndex = Math.min(stepIndex, Math.max(steps.length - 1, 0));
-  const activeStep = steps[currentStepIndex] ?? steps[0];
-  const activeBoardText = typeof activeStep?.board === 'string'
-    ? activeStep.board
-    : (lang === 'el' ? 'Δεν υπάρχουν αρκετά στοιχεία για αυτό το βήμα.' : 'There is not enough information for this step.');
-  const activeSpeech = typeof activeStep?.speech === 'string' ? activeStep.speech : '';
-  const boardTitle = typeof board?.title === 'string' ? board.title : (lang === 'el' ? 'Μάθημα' : 'Lesson');
-  const fallbackStepText = lang === 'el' ? 'Δεν υπάρχουν αρκετά στοιχεία για αυτό το βήμα.' : 'There is not enough information for this step.';
-  const preprocessedBoard = safePrepareBoardText(activeBoardText, fallbackStepText);
-  const tokenizedBoard = useMemo(() => tokenizeForTypewriter(preprocessedBoard), [preprocessedBoard]);
+  const boardTitle = typeof board?.title === 'string' && board.title.trim() ? board.title : (lang === 'el' ? 'Μάθημα' : 'Lesson');
+  const fallbackStepText = lang === 'el' ? 'Δεν υπάρχουν αρκετά στοιχεία για αυτό το βήμα.' : 'Not enough info for this step.';
 
-  const clearPlaybackTimers = useCallback(() => {
-    if (writingTimerRef.current !== null) window.clearInterval(writingTimerRef.current);
-    if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current);
-    if (speechWatchdogRef.current !== null) window.clearTimeout(speechWatchdogRef.current);
-    writingTimerRef.current = null;
-    advanceTimerRef.current = null;
-    speechWatchdogRef.current = null;
+  const [revealedCount, setRevealedCount] = useState(steps.length > 0 ? 1 : 0);
+  const [typedCount, setTypedCount] = useState(0);
+  const [completedSteps, setCompletedSteps] = useState<Set<number>>(() => new Set());
+  const [isPlaying, setIsPlaying] = useState(steps.length > 0);
+  const [isFinished, setIsFinished] = useState(false);
+  // Default OFF so the professor waits for student approval ("Το κατάλαβα →").
+  const [autoAdvance, setAutoAdvance] = useState(false);
+  const [speedMultiplier, setSpeedMultiplier] = useState<(typeof SPEED_OPTIONS)[number]>(1);
+  const [zoom, setZoom] = useState(1);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Adaptive quiz state per step
+  const [quizPhases, setQuizPhases] = useState<Record<number, QuizPhase>>({});
+  const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
+  const [retryAnswers, setRetryAnswers] = useState<Record<number, number>>({});
+
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const activeCardRef = useRef<HTMLElement | null>(null);
+  const quizTimersRef = useRef<number[]>([]);
+  const diagramId = useId().replace(/:/g, '');
+  const activeStepIndex = Math.max(0, Math.min(revealedCount - 1, steps.length - 1));
+  const activeStep = steps[activeStepIndex];
+
+  const clearQuizTimers = useCallback(() => {
+    quizTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+    quizTimersRef.current = [];
   }, []);
 
-  const stopAudio = useCallback(() => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.onended = null;
-      audioRef.current.onerror = null;
-      audioRef.current.onplay = null;
-      audioRef.current.onpause = null;
-      audioRef.current = null;
-    }
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current);
-      audioUrlRef.current = null;
-    }
-    if (utteranceRef.current) {
-      utteranceRef.current.onend = null;
-      utteranceRef.current.onerror = null;
-    }
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-    utteranceRef.current = null;
-  }, []);
+  const boardSignature = useMemo(
+    () => `${boardTitle}::${steps.map((step) => step.board).join('|')}`,
+    [boardTitle, steps],
+  );
 
-  const scheduleAdvance = useCallback((session: number) => {
-    if (!playRef.current || !writingDoneRef.current || !speechDoneRef.current || advanceTimerRef.current !== null) return;
-    if (steps[stepIndex]?.checkQuestion && !checkAnsweredRef.current) return;
-    advanceTimerRef.current = window.setTimeout(() => {
-      if (session !== sessionRef.current) return;
-      advanceTimerRef.current = null;
-      stopAudio();
-      if (stepIndex + 1 < steps.length) {
-        setStepIndex((current) => current + 1);
-      } else {
-        playRef.current = false;
+  useEffect(() => {
+    clearQuizTimers();
+    setRevealedCount(steps.length > 0 ? 1 : 0);
+    setTypedCount(0);
+    setCompletedSteps(new Set());
+    setQuizPhases({});
+    setQuizAnswers({});
+    setRetryAnswers({});
+    setIsFinished(false);
+    setIsPlaying(steps.length > 0);
+  }, [boardSignature, steps.length, clearQuizTimers]);
+
+  useEffect(() => () => clearQuizTimers(), [clearQuizTimers]);
+
+  const preparedSteps = useMemo(
+    () => steps.map((step) => {
+      const text = safePrepareBoardText(step.board, fallbackStepText);
+      const tokens = tokenizeForHandwriting(text);
+      return { text, tokens };
+    }),
+    [steps, fallbackStepText],
+  );
+
+  const activePrepared = preparedSteps[activeStepIndex] ?? { text: '', tokens: [] };
+
+  useEffect(() => {
+    if (isActive && activeStep) onActiveStepChange?.(activeStep, activeStepIndex);
+  }, [activeStep, activeStepIndex, isActive, onActiveStepChange]);
+
+  useEffect(() => {
+    if (!isActive || !activeCardRef.current) return;
+    activeCardRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [activeStepIndex, isActive, revealedCount]);
+
+  // Smooth, realistic lecture-speed character writing (zero voice / zero stalls).
+  useEffect(() => {
+    if (!isActive || !isPlaying || isFinished || steps.length === 0) return;
+
+    const totalTokens = activePrepared.tokens.length;
+    if (completedSteps.has(activeStepIndex)) {
+      const phase = quizPhases[activeStepIndex] || 'initial';
+      const hasQuiz = Boolean(activeStep?.checkQuestion?.question && Array.isArray(activeStep.checkQuestion.options));
+      if (hasQuiz && phase !== 'done') {
         setIsPlaying(false);
+        return;
       }
-    }, 1200);
-  }, [steps, stepIndex, stopAudio]);
+      if (activeStepIndex >= steps.length - 1) {
+        setIsFinished(true);
+        setIsPlaying(false);
+        return;
+      }
+      if (!autoAdvance) {
+        // Student approval mode: pause cleanly and wait for "Το κατάλαβα →".
+        setIsPlaying(false);
+        return;
+      }
+      const nextTimer = window.setTimeout(() => {
+        setTypedCount(0);
+        setRevealedCount((count) => Math.min(steps.length, count + 1));
+      }, Math.round(900 / speedMultiplier));
+      return () => window.clearTimeout(nextTimer);
+    }
 
-  const centerOnStep = useCallback((index: number, currentZoom = zoom) => {
-    const viewport = viewportRef.current;
-    if (!viewport || !steps[index]) return;
-    const position = getStepPosition(index, steps[index], steps);
-    if (position.zone === 'header') {
-      const nextPan = { x: 24, y: 20 };
-      panRef.current = nextPan;
-      setPan(nextPan);
+    if (totalTokens === 0) {
+      setCompletedSteps((prev) => new Set(prev).add(activeStepIndex));
       return;
     }
-    const activeStepElement = activeStepElementRef.current;
-    const centerX = activeStepElement?.offsetWidth
-      ? activeStepElement.offsetLeft + activeStepElement.offsetWidth / 2
-      : position.x + position.width / 2;
-    const centerY = activeStepElement?.offsetHeight
-      ? activeStepElement.offsetTop + activeStepElement.offsetHeight / 2
-      : position.y + 190;
-    const nextPan = {
-      x: viewport.clientWidth / 2 - centerX * currentZoom,
-      y: viewport.clientHeight / 2 - centerY * currentZoom,
-    };
-    panRef.current = nextPan;
-    setPan(nextPan);
-  }, [steps, zoom]);
 
-  useEffect(() => {
-    if (isActive && activeStep) onActiveStepChange?.(activeStep, currentStepIndex);
-  }, [activeStep, currentStepIndex, isActive, onActiveStepChange]);
-
-  useEffect(() => {
-    if (!isActive) return;
-    const frame = window.requestAnimationFrame(() => centerOnStep(stepIndex));
-    return () => window.cancelAnimationFrame(frame);
-  }, [centerOnStep, isActive, isFullscreen, stepIndex]);
-
-  useEffect(() => {
-    if (!isActive || !completedSteps.has(stepIndex)) return;
-    const frame = window.requestAnimationFrame(() => centerOnStep(stepIndex));
-    return () => window.cancelAnimationFrame(frame);
-  }, [centerOnStep, completedSteps, isActive, stepIndex]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const session = sessionRef.current + 1;
-    sessionRef.current = session;
-    checkAnsweredRef.current = checkAnswersRef.current[stepIndex] !== undefined;
-    clearPlaybackTimers();
-    stopAudio();
-    playRef.current = isPlaying && isActive;
-    if (!isActive) {
-      playRef.current = false;
-      return () => {
-        controller.abort();
-        clearPlaybackTimers();
-        stopAudio();
-      };
-    }
-
-    writingDoneRef.current = tokenizedBoard.length === 0;
-    speechDoneRef.current = true;
-    setTypedBoard('');
-    setCompletedSteps((current) => {
-      const next = new Set(current);
-      next.delete(stepIndex);
-      return next;
-    });
-
-    if (!isPlaying) {
-      setTypedBoard(preprocessedBoard);
-      writingDoneRef.current = true;
-      speechDoneRef.current = true;
-      return () => {
-        controller.abort();
-        clearPlaybackTimers();
-        stopAudio();
-      };
-    }
-
-    let cursor = 0;
-    writingTimerRef.current = window.setInterval(() => {
-      if (!playRef.current || session !== sessionRef.current) return;
-      cursor += 1;
-      setTypedBoard(tokenizedBoard.slice(0, cursor).join(''));
-      if (cursor >= tokenizedBoard.length) {
-        writingDoneRef.current = true;
-        setCompletedSteps((current) => new Set(current).add(stepIndex));
-        if (writingTimerRef.current !== null) window.clearInterval(writingTimerRef.current);
-        writingTimerRef.current = null;
-        scheduleAdvance(session);
-      }
-    }, 32);
-
-    if (mutedRef.current || !activeSpeech.trim()) {
-      speechDoneRef.current = true;
-      scheduleAdvance(session);
-    } else {
-      speechDoneRef.current = false;
-      const speechText = prepareSpeechText(activeSpeech);
-      const fallbackToBrowserSpeech = () => {
-        if (controller.signal.aborted || session !== sessionRef.current) return;
-        if (mutedRef.current) {
-          speechDoneRef.current = true;
-          scheduleAdvance(session);
-          return;
+    // Natural chalk handwriting pace (~38ms per char at 1x, slightly faster for long notes).
+    const baseMs = totalTokens > 180 ? 22 : totalTokens > 100 ? 30 : 40;
+    const intervalMs = Math.max(14, Math.round(baseMs / speedMultiplier));
+    const timer = window.setInterval(() => {
+      setTypedCount((prev) => {
+        const next = prev + 1;
+        if (next >= totalTokens) {
+          window.clearInterval(timer);
+          setCompletedSteps((current) => new Set(current).add(activeStepIndex));
+          return totalTokens;
         }
-        if (!('speechSynthesis' in window)) {
-          speechDoneRef.current = true;
-          scheduleAdvance(session);
-          return;
-        }
-        const utterance = new SpeechSynthesisUtterance(speechText);
-        utterance.lang = 'el-GR';
-        utterance.rate = speechRateRef.current;
-        utterance.onboundary = (event) => {
-          if (controller.signal.aborted || session !== sessionRef.current) return;
-          if (typeof event.charIndex !== 'number') return;
-          const nextText = speechText.slice(0, Math.max(0, event.charIndex));
-          const visibleLength = Math.min(preprocessedBoard.length, nextText.length);
-          setTypedBoard(preprocessedBoard.slice(0, visibleLength));
-        };
-        utterance.onend = () => {
-          if (controller.signal.aborted || session !== sessionRef.current) return;
-          if (speechWatchdogRef.current !== null) window.clearTimeout(speechWatchdogRef.current);
-          speechWatchdogRef.current = null;
-          setTypedBoard(preprocessedBoard);
-          writingDoneRef.current = true;
-          speechDoneRef.current = true;
-          scheduleAdvance(session);
-        };
-        utterance.onerror = () => {
-          if (controller.signal.aborted || session !== sessionRef.current) return;
-          if (speechWatchdogRef.current !== null) window.clearTimeout(speechWatchdogRef.current);
-          speechWatchdogRef.current = null;
-          speechDoneRef.current = true;
-          scheduleAdvance(session);
-        };
-        utteranceRef.current = utterance;
-        window.speechSynthesis.speak(utterance);
-        speechWatchdogRef.current = window.setTimeout(() => {
-          if (controller.signal.aborted || session !== sessionRef.current) return;
-          setTypedBoard(preprocessedBoard);
-          writingDoneRef.current = true;
-          speechDoneRef.current = true;
-          speechWatchdogRef.current = null;
-          scheduleAdvance(session);
-        }, 45_000);
-        if (!playRef.current) window.speechSynthesis.pause();
-      };
-      fallbackToBrowserSpeech();
-    }
+        return next;
+      });
+    }, intervalMs);
 
-    return () => {
-      controller.abort();
-      clearPlaybackTimers();
-      stopAudio();
-    };
+    return () => window.clearInterval(timer);
   }, [
-    activeBoardText,
-    activeSpeech,
-    clearPlaybackTimers,
+    activePrepared.tokens.length,
+    activeStep,
+    activeStepIndex,
+    autoAdvance,
+    completedSteps,
     isActive,
-    replayKey,
-    scheduleAdvance,
-    stepIndex,
-    stopAudio,
-    tokenizedBoard,
-    preprocessedBoard,
-    voice,
+    isFinished,
+    isPlaying,
+    quizPhases,
+    speedMultiplier,
+    steps.length,
   ]);
 
   useEffect(() => {
@@ -525,359 +703,581 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  useEffect(() => {
-    playRef.current = isPlaying && isActive;
-    if (!isActive) {
-      stopAudio();
-    } else if (isPlaying) {
-      if (audioRef.current) void audioRef.current.play().catch((error: unknown) => console.error('Could not resume whiteboard audio:', error));
-      if (utteranceRef.current && 'speechSynthesis' in window) window.speechSynthesis.resume();
-    } else {
-      audioRef.current?.pause();
-      if ('speechSynthesis' in window) window.speechSynthesis.pause();
+  const revealAll = useCallback(() => {
+    clearQuizTimers();
+    setRevealedCount(steps.length);
+    setCompletedSteps(new Set(steps.map((_, index) => index)));
+    setTypedCount(preparedSteps[steps.length - 1]?.tokens.length ?? 0);
+    setIsPlaying(false);
+    setIsFinished(true);
+  }, [clearQuizTimers, preparedSteps, steps]);
+
+  const replayBoard = useCallback(() => {
+    clearQuizTimers();
+    setRevealedCount(steps.length > 0 ? 1 : 0);
+    setTypedCount(0);
+    setCompletedSteps(new Set());
+    setQuizPhases({});
+    setQuizAnswers({});
+    setRetryAnswers({});
+    setIsFinished(false);
+    setIsPlaying(steps.length > 0);
+    viewportRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [clearQuizTimers, steps.length]);
+
+  const advanceToNextStep = useCallback(() => {
+    if (steps.length === 0) return;
+    if (revealedCount >= steps.length) {
+      setIsPlaying(false);
+      setIsFinished(true);
+      return;
     }
-    if (isPlaying && isActive && writingDoneRef.current && speechDoneRef.current) scheduleAdvance(sessionRef.current);
-    if ((!isPlaying || !isActive) && advanceTimerRef.current !== null) {
-      window.clearTimeout(advanceTimerRef.current);
-      advanceTimerRef.current = null;
-    }
-  }, [isActive, isPlaying, scheduleAdvance, stopAudio]);
-
-  useEffect(() => {
-    speechRateRef.current = speechRate;
-    if (audioRef.current) audioRef.current.playbackRate = speechRate;
-    if (utteranceRef.current) utteranceRef.current.rate = speechRate;
-  }, [speechRate]);
-
-  useEffect(() => () => {
-    clearPlaybackTimers();
-    stopAudio();
-  }, [clearPlaybackTimers, stopAudio]);
-
-  const moveToStep = (nextIndex: number) => {
-    if (nextIndex < 0 || nextIndex >= steps.length) return;
-    sessionRef.current += 1;
-    clearPlaybackTimers();
-    stopAudio();
-    playRef.current = isPlaying && isActive;
-    setStepIndex(nextIndex);
-  };
-
-  const repeatStep = () => {
-    sessionRef.current += 1;
-    clearPlaybackTimers();
-    stopAudio();
-    playRef.current = true;
+    setIsFinished(false);
+    setTypedCount(0);
+    setRevealedCount((count) => Math.min(steps.length, count + 1));
     setIsPlaying(true);
-    setReplayKey((key) => key + 1);
+  }, [revealedCount, steps.length]);
+
+  const goPrevious = () => {
+    if (revealedCount <= 1) return;
+    const prevCount = revealedCount - 1;
+    setIsPlaying(false);
+    setIsFinished(false);
+    setRevealedCount(prevCount);
+    setCompletedSteps((prev) => new Set(prev).add(prevCount - 1));
+    setTypedCount(preparedSteps[prevCount - 1]?.tokens.length ?? 0);
   };
 
-  const toggleMute = () => {
-    const mute = !isMuted;
-    mutedRef.current = mute;
-    setIsMuted(mute);
-    if (mute) {
-      stopAudio();
-      speechDoneRef.current = true;
-      scheduleAdvance(sessionRef.current);
-    } else if (isPlaying) {
-      repeatStep();
+  const goNext = () => {
+    if (steps.length === 0) return;
+    if (!completedSteps.has(activeStepIndex)) {
+      setCompletedSteps((prev) => new Set(prev).add(activeStepIndex));
+      setTypedCount(activePrepared.tokens.length);
+      if (activeStepIndex >= steps.length - 1) {
+        setIsPlaying(false);
+        setIsFinished(true);
+      }
+      return;
+    }
+    advanceToNextStep();
+  };
+
+  const togglePlayPause = () => {
+    if (isFinished) {
+      replayBoard();
+      return;
+    }
+    if (!isPlaying && completedSteps.has(activeStepIndex) && activeStepIndex < steps.length - 1) {
+      advanceToNextStep();
+      return;
+    }
+    setIsPlaying((playing) => !playing);
+  };
+
+  const cycleSpeed = () => {
+    const currentIndex = SPEED_OPTIONS.indexOf(speedMultiplier);
+    setSpeedMultiplier(SPEED_OPTIONS[(currentIndex + 1) % SPEED_OPTIONS.length]);
+  };
+
+  // Adaptive quiz flow: fades & removes quiz after answering, advances on correct, adapts with follow-up on wrong!
+  const handleInitialQuizAnswer = (stepIdx: number, optionIndex: number) => {
+    if (quizAnswers[stepIdx] !== undefined) return;
+    const cq = steps[stepIdx]?.checkQuestion;
+    if (!cq) return;
+
+    setQuizAnswers((prev) => ({ ...prev, [stepIdx]: optionIndex }));
+    const isCorrect = optionIndex === cq.correctIndex;
+
+    if (isCorrect) {
+      const t1 = window.setTimeout(() => {
+        setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'exiting-correct' }));
+      }, 950);
+      const t2 = window.setTimeout(() => {
+        setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'done' }));
+        if (stepIdx < steps.length - 1 && stepIdx === revealedCount - 1) {
+          advanceToNextStep();
+        } else if (stepIdx === steps.length - 1) {
+          setIsFinished(true);
+          setIsPlaying(false);
+        }
+      }, 1400);
+      quizTimersRef.current.push(t1, t2);
+    } else {
+      const t1 = window.setTimeout(() => {
+        setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'exiting-wrong' }));
+      }, 1350);
+      const t2 = window.setTimeout(() => {
+        setQuizPhases((prev) => ({
+          ...prev,
+          [stepIdx]: cq.retryQuestion ? 'retry-quiz' : 'retry-tip',
+        }));
+      }, 1800);
+      quizTimersRef.current.push(t1, t2);
     }
   };
 
-  const answerCheckQuestion = (optionIndex: number) => {
-    if (checkAnswersRef.current[stepIndex] !== undefined) return;
-    checkAnsweredRef.current = true;
-    checkAnswersRef.current[stepIndex] = optionIndex;
-    setCheckAnswers((answers) => ({ ...answers, [stepIndex]: optionIndex }));
-    scheduleAdvance(sessionRef.current);
+  const handleRetryQuizAnswer = (stepIdx: number, optionIndex: number) => {
+    if (retryAnswers[stepIdx] !== undefined) return;
+    setRetryAnswers((prev) => ({ ...prev, [stepIdx]: optionIndex }));
+
+    const t1 = window.setTimeout(() => {
+      setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'retry-exiting' }));
+    }, 1250);
+    const t2 = window.setTimeout(() => {
+      setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'done' }));
+      if (stepIdx < steps.length - 1 && stepIdx === revealedCount - 1) {
+        advanceToNextStep();
+      } else if (stepIdx === steps.length - 1) {
+        setIsFinished(true);
+        setIsPlaying(false);
+      }
+    }, 1700);
+    quizTimersRef.current.push(t1, t2);
   };
 
-  const changeZoom = (change: number) => {
-    setZoom((current) => Math.min(1.6, Math.max(0.45, Number((current + change).toFixed(2)))));
-  };
-
-  const resetView = () => {
-    setZoom(1);
-    centerOnStep(stepIndex, 1);
-  };
-
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest('button, a, input, select, textarea, [data-no-pan]')) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { x: event.clientX, y: event.clientY, panX: panRef.current.x, panY: panRef.current.y };
-    setIsDragging(true);
-  };
-
-  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
-    const nextPan = {
-      x: dragRef.current.panX + event.clientX - dragRef.current.x,
-      y: dragRef.current.panY + event.clientY - dragRef.current.y,
-    };
-    panRef.current = nextPan;
-    setPan(nextPan);
-  };
-
-  const stopDragging = () => {
-    dragRef.current = null;
-    setIsDragging(false);
-  };
-
-  const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
-    if (!event.ctrlKey && !event.metaKey) return;
-    event.preventDefault();
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    const bounds = viewport.getBoundingClientRect();
-    const pointerX = event.clientX - bounds.left;
-    const pointerY = event.clientY - bounds.top;
-    const factor = event.deltaY < 0 ? 1.08 : 1 / 1.08;
-    const nextZoom = Math.min(1.6, Math.max(0.45, Number((zoom * factor).toFixed(2))));
-    const ratio = nextZoom / zoom;
-    const nextPan = {
-      x: pointerX - (pointerX - pan.x) * ratio,
-      y: pointerY - (pointerY - pan.y) * ratio,
-    };
-    panRef.current = nextPan;
-    setPan(nextPan);
-    setZoom(nextZoom);
-  };
-
-  const activePosition = activeStep
-    ? getStepPosition(currentStepIndex, activeStep, steps)
-    : { x: 90, y: 70, width: CANVAS_WIDTH - 180, zone: 'header' as const };
-  const penX = activePosition.x + activePosition.width - 30;
-  const penY = activePosition.y + 92 + Math.min(typedBoard.split('\n').length - 1, 5) * 28;
-  const visibleSteps = steps
-    .map((step, index) => ({ step, index }))
-    .filter(({ index }) => index === stepIndex);
+  const visibleSteps = steps.slice(0, revealedCount);
+  const progressPercent = Math.round((Math.min(revealedCount, stepCount) / stepCount) * 100);
+  const activeQuizPhase = quizPhases[activeStepIndex] || 'initial';
+  const activeHasPendingQuiz = Boolean(
+    activeStep?.checkQuestion?.question &&
+    Array.isArray(activeStep.checkQuestion.options) &&
+    activeQuizPhase !== 'done' &&
+    activeQuizPhase !== 'retry-tip',
+  );
+  const waitingForStudentApproval =
+    completedSteps.has(activeStepIndex) &&
+    !isPlaying &&
+    !isFinished &&
+    activeStepIndex < steps.length - 1 &&
+    !activeHasPendingQuiz;
 
   return (
-    <section className={`flex min-h-0 flex-col overflow-hidden border ${currentTheme.classes.borderPrimary} bg-slate-950 text-slate-100 shadow-xl ${isFullscreen ? 'fixed inset-0 z-50 h-screen w-screen rounded-none border-0' : 'rounded-2xl'}`}>
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
-        <div className="min-w-0">
-          <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-cyan-300">{lang === 'el' ? 'Άπειρος διαδραστικός πίνακας' : 'Infinite interactive whiteboard'}</p>
-          <h3 className="truncate text-sm font-bold text-white">{boardTitle}</h3>
+    <section
+      className={`flex min-h-0 flex-col overflow-hidden border ${currentTheme.classes.borderPrimary} bg-slate-950 text-slate-100 shadow-2xl ${isFullscreen ? 'fixed inset-0 z-50 h-dvh w-screen rounded-none border-0' : 'rounded-2xl'}`}
+    >
+      {/* Compact lecture top bar */}
+      <header className="flex items-center justify-between gap-2 border-b border-white/10 bg-slate-950/95 px-3.5 py-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-400/15 text-amber-200">
+            <Sparkles className="size-4" />
+          </span>
+          <div className="min-w-0">
+            <h3 className="font-handwriting truncate text-base font-extrabold text-amber-100">{boardTitle}</h3>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] text-slate-400">{lang === 'el' ? `Βήμα ${currentStepIndex + 1} από ${stepCount}` : `Step ${currentStepIndex + 1} of ${stepCount}`}</span>
-          <button type="button" onClick={() => setIsFullscreen((full) => !full)} className="inline-flex items-center gap-1 rounded-lg border border-cyan-300/30 px-2 py-1.5 text-[10px] text-cyan-100 hover:bg-cyan-300/10" aria-label={isFullscreen ? (lang === 'el' ? 'Επαναφορά πίνακα' : 'Restore whiteboard') : (lang === 'el' ? 'Μεγέθυνση πίνακα' : 'Expand whiteboard')}>
-            {isFullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
-            {isFullscreen ? (lang === 'el' ? 'Επαναφορά' : 'Restore') : (lang === 'el' ? 'Μεγέθυνση' : 'Expand')}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isFinished && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+              <Check className="size-3" />
+              {lang === 'el' ? 'Τέλος' : 'Done'}
+            </span>
+          )}
+          <span className="rounded-md bg-white/5 px-2 py-0.5 text-[11px] font-bold tabular-nums text-cyan-200">
+            {Math.min(revealedCount, stepCount)}/{stepCount}
+          </span>
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((full) => !full)}
+            className="rounded-lg border border-white/10 p-1.5 text-cyan-200 hover:border-cyan-300/50 hover:bg-cyan-400/10 cursor-pointer"
+            title={isFullscreen ? (lang === 'el' ? 'Επαναφορά' : 'Restore') : (lang === 'el' ? 'Πλήρης οθόνη' : 'Fullscreen')}
+            aria-label={isFullscreen ? (lang === 'el' ? 'Επαναφορά' : 'Restore') : (lang === 'el' ? 'Πλήρης οθόνη' : 'Fullscreen')}
+          >
+            {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
           </button>
         </div>
       </header>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button type="button" onClick={() => changeZoom(-0.15)} className="rounded-lg border border-white/15 p-2 text-slate-200 hover:border-cyan-300/50" aria-label={lang === 'el' ? 'Σμίκρυνση πίνακα' : 'Zoom out'}><ZoomOut className="size-4" /></button>
-          <span className="min-w-12 text-center text-xs tabular-nums text-slate-300">{Math.round(zoom * 100)}%</span>
-          <button type="button" onClick={() => changeZoom(0.15)} className="rounded-lg border border-white/15 p-2 text-slate-200 hover:border-cyan-300/50" aria-label={lang === 'el' ? 'Μεγέθυνση πίνακα' : 'Zoom in'}><ZoomIn className="size-4" /></button>
-          <button type="button" onClick={resetView} className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs text-slate-200 hover:border-cyan-300/50"><LocateFixed className="size-3.5" />100%</button>
-          <span className="hidden text-[10px] text-slate-500 sm:inline">{lang === 'el' ? 'Σύρε για μετακίνηση' : 'Drag to pan'}</span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-1.5 text-[10px] text-slate-400">
-            {lang === 'el' ? 'Φωνή' : 'Voice'}
-            <select value={voice} onChange={(event) => setVoice(event.target.value as keyof typeof VOICES)} className="rounded-md border border-white/15 bg-slate-900 px-2 py-1.5 text-xs text-slate-200">
-              <option value="athina">Αθηνά · el-GR</option>
-              <option value="nestoras">Νέστορας · el-GR</option>
-            </select>
-          </label>
-          <label className="flex items-center gap-1.5 text-[10px] text-slate-400">
-            {lang === 'el' ? 'Ταχύτητα' : 'Speed'}
-            <select value={speechRate} onChange={(event) => setSpeechRate(Number(event.target.value))} className="rounded-md border border-white/15 bg-slate-900 px-2 py-1.5 text-xs text-slate-200">
-              <option value="0.75">0.75×</option>
-              <option value="0.9">0.9×</option>
-              <option value="1">1×</option>
-              <option value="1.1">1.1×</option>
-              <option value="1.25">1.25×</option>
-            </select>
-          </label>
-        </div>
-      </div>
-
+      {/* Handwritten Astra-style blackboard canvas */}
       <div
         ref={viewportRef}
-        role="region"
-        aria-label={lang === 'el' ? 'Μετακινήσιμος καμβάς πίνακα' : 'Pannable whiteboard canvas'}
-        className={`relative touch-none overflow-hidden border border-emerald-200/20 ${isFullscreen ? 'min-h-0 flex-1' : 'h-[min(66vh,720px)] min-h-90 shrink-0 rounded-xl'} ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+        className={`relative overflow-y-auto overflow-x-auto px-4 py-5 sm:px-6 sm:py-6 ${isFullscreen ? 'min-h-0 flex-1' : 'max-h-[min(70vh,760px)] min-h-92'}`}
         style={{
-          backgroundColor: '#081827',
-          backgroundImage: 'radial-gradient(ellipse at 50% 20%, rgba(56,189,248,.16), transparent 42%), radial-gradient(ellipse at 85% 85%, rgba(52,211,153,.10), transparent 38%), linear-gradient(145deg, #0b1f30 0%, #071521 58%, #0a1824 100%)',
-          backgroundSize: '100% 100%, 100% 100%, 100% 100%',
+          backgroundColor: '#071420',
+          backgroundImage:
+            'radial-gradient(circle at 12% 12%, rgba(56,189,248,0.12), transparent 36%), radial-gradient(circle at 88% 82%, rgba(251,191,36,0.09), transparent 34%), radial-gradient(rgba(148,163,184,0.14) 1px, transparent 1px)',
+          backgroundSize: '100% 100%, 100% 100%, 22px 22px',
         }}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={stopDragging}
-        onPointerCancel={stopDragging}
-        onLostPointerCapture={stopDragging}
-        onWheel={handleWheel}
       >
         <div
-          className={`absolute left-0 top-0 ${isDragging ? '' : 'transition-transform duration-500 ease-out'}`}
-          style={{
-            width: `${CANVAS_WIDTH}px`,
-            height: `${Math.max(1200, ...steps.map((step, index) => {
-              const position = getStepPosition(index, step, steps);
-              return position.y + 460;
-            }))}px`,
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-            transformOrigin: 'top left',
-          }}
+          className="mx-auto max-w-4xl origin-top transition-transform duration-200"
+          style={{ transform: zoom === 1 ? undefined : `scale(${zoom})`, width: zoom > 1 ? `${Math.round(100 / zoom)}%` : undefined }}
         >
-          {steps.length === 0 && (
-            <p className="absolute left-22.5 top-22.5 max-w-2xl text-base text-slate-200">
-              {lang === 'el' ? 'Δεν υπάρχουν αρκετά στοιχεία για αυτό το μάθημα.' : 'There is not enough information for this lesson.'}
-            </p>
-          )}
-          {visibleSteps.map(({ step, index }) => {
-            const isCurrent = index === stepIndex;
-            const boardText = cleanBoardText(step.board) || fallbackStepText;
-            const stepText = isCurrent ? typedBoard : safePrepareBoardText(boardText, fallbackStepText);
-            const boardLines = new Set(boardText.split('\n').map((line) => line.toLocaleLowerCase()));
-            const stepNote = cleanBoardText(step.note)
-              .split('\n')
-              .filter((line) => !boardLines.has(line.toLocaleLowerCase()))
-              .join('\n');
-            const position = getStepPosition(index, step, steps);
-            const hasVisual = Boolean((step.visual && step.visual.type !== 'none') || step.diagram);
-            const visualStarted = !isCurrent || completedSteps.has(index) || !isPlaying ||
-              tokenizedBoard.length === 0 || typedBoard.length >= tokenizedBoard.length * 0.25;
-            const selectedAnswer = checkAnswers[index];
-            return (
-              <article
-                key={`${index}-${step.board}`}
-                className="absolute"
-                ref={isCurrent ? activeStepElementRef : undefined}
-                style={{ left: position.x, top: position.y, width: position.width }}
-              >
-                <WhiteboardRenderBoundary fallback={lang === 'el' ? 'Αυτό το βήμα δεν μπορεί να εμφανιστεί.' : 'This step could not be displayed.'}>
-                <div className="whitespace-pre-wrap font-mono text-lg font-semibold leading-8 text-emerald-50 sm:text-xl sm:leading-9 [text-shadow:0_0_8px_rgba(167,243,208,.18)]">
-                  <MarkdownContent>{stepText}</MarkdownContent>
-                  {isCurrent && isActive && isPlaying && Array.from(typedBoard).length < tokenizedBoard.length && <span className="ml-1 inline-block h-5 w-0.5 animate-pulse bg-emerald-200 align-middle" />}
-                </div>
-                {Array.isArray(step.highlights) && step.highlights.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1" aria-label={lang === 'el' ? 'Χρωματισμένες έννοιες' : 'Color highlights'}>
-                    {step.highlights.map((highlight, highlightIndex) => (
-                      <span key={`${highlight?.text}-${highlightIndex}`} className={`text-sm ${getHighlightStyle(highlight?.color).badge}`}>
-                        <MarkdownContent>{typeof highlight?.text === 'string' ? highlight.text : ''}</MarkdownContent>
+          {steps.length === 0 ? (
+            <div className="flex min-h-56 flex-col items-center justify-center gap-2 text-center text-slate-300">
+              <Sparkles className="size-7 text-amber-300/70" />
+              <p className="font-handwriting text-base">{fallbackStepText}</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5">
+              {visibleSteps.map((step, index) => {
+                const palette = ACCENT_PALETTE[index % ACCENT_PALETTE.length];
+                const stepLabel = getStepLabel(step, index, steps.length, lang);
+                const isWriting = index === activeStepIndex && !completedSteps.has(index);
+                const prepared = preparedSteps[index];
+                const displayedText = isWriting
+                  ? prepared.tokens.slice(0, typedCount).join('')
+                  : prepared.text;
+                const cleanNote = cleanBoardText(step.note || step.speech || '');
+                const showNote = cleanNote && cleanNote.toLowerCase() !== cleanBoardText(step.board).toLowerCase();
+                const hasVisual = Boolean((step.visual && step.visual.type !== 'none') || step.diagram);
+                const showVisual = !isWriting || (prepared.tokens.length > 0 && typedCount >= Math.ceil(prepared.tokens.length * 0.4));
+                const showExtras = !isWriting;
+                const isWideCard =
+                  index === 0 ||
+                  (index === steps.length - 1 && steps.length > 2) ||
+                  step.visual?.type === 'molecule' ||
+                  step.visual?.type === 'reaction' ||
+                  Boolean(step.checkQuestion?.question);
+
+                const cq = step.checkQuestion;
+                const hasQuiz = Boolean(cq && typeof cq.question === 'string' && Array.isArray(cq.options) && cq.options.length > 0);
+                const phase: QuizPhase = quizPhases[index] || 'initial';
+                const initialAnswer = quizAnswers[index];
+                const retryAnswer = retryAnswers[index];
+
+                return (
+                  <article
+                    key={`${index}-${step.board.slice(0, 20)}`}
+                    ref={index === activeStepIndex ? activeCardRef : undefined}
+                    className={`relative rounded-2xl border ${palette.border} ${palette.bg} p-4 sm:p-5 backdrop-blur-xs shadow-lg shadow-black/30 animate-[whiteboard-node-in_380ms_ease-out_both] ${isWideCard ? 'md:col-span-2' : index % 2 === 0 ? 'md:mt-3' : ''}`}
+                  >
+                    {/* Structured lecture badge */}
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <span className={`font-handwriting inline-flex items-center gap-2 rounded-full border px-3 py-0.5 text-xs font-extrabold ${palette.badge}`}>
+                        <span className="tabular-nums">{index + 1}.</span>
+                        <span>{stepLabel}</span>
                       </span>
-                    ))}
-                  </div>
-                )}
-                {Array.isArray(step.emphasis) && step.emphasis.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1" aria-label={lang === 'el' ? 'Σημεία έμφασης' : 'Key emphasis'}>
-                    {step.emphasis.map((term, emphasisIndex) => (
-                      <span key={`${term}-${emphasisIndex}`} className={`text-sm ${emphasisStyles[emphasisIndex % emphasisStyles.length]}`}>
-                        <MarkdownContent>{typeof term === 'string' ? term : ''}</MarkdownContent>
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {Array.isArray(step.simplifications) && step.simplifications.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1" aria-label={lang === 'el' ? 'Απλοποιήσεις' : 'Simplifications'}>
-                    {step.simplifications.map((change, changeIndex) => (
-                      <div key={`${change?.from}-${changeIndex}`} className="flex items-center gap-2 text-sm">
-                        <span className="text-rose-200 line-through decoration-rose-400 decoration-2"><MarkdownContent>{typeof change?.from === 'string' ? change.from : ''}</MarkdownContent></span>
-                        <span aria-hidden="true" className="text-cyan-300">→</span>
-                        <span className="font-bold text-emerald-200"><MarkdownContent>{typeof change?.to === 'string' ? change.to : ''}</MarkdownContent></span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {stepNote && (
-                  <p className="mt-2 text-sm font-semibold leading-6 text-amber-100/90">
-                    <span className="mr-1 text-amber-200">{lang === 'el' ? 'Με απλά λόγια:' : 'In simple terms:'}</span>
-                    <MarkdownContent>{stepNote}</MarkdownContent>
-                  </p>
-                )}
-                {hasVisual && visualStarted && (
-                  <div className="mt-3 animate-[whiteboard-node-in_420ms_ease-out_both]">
-                    <WhiteboardVisual step={step} id={`${diagramId}-${index}`} lang={lang} />
-                  </div>
-                )}
-                {step.checkQuestion && typeof step.checkQuestion.question === 'string' && Array.isArray(step.checkQuestion.options) && (
-                  <div className="mt-4 max-w-2xl">
-                    <p className="mb-2 text-sm font-bold text-sky-100">
-                      <span className="mr-1 text-sky-200">{lang === 'el' ? 'Μικρή ερώτηση:' : 'Quick question:'}</span>
-                      {step.checkQuestion.question}
-                    </p>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {step.checkQuestion.options.map((option, optionIndex) => {
-                        const isCorrect = optionIndex === step.checkQuestion?.correctIndex;
-                        const isSelected = selectedAnswer === optionIndex;
-                        const resultClass = selectedAnswer === undefined
-                          ? 'text-slate-200 hover:text-sky-200'
-                          : isCorrect
-                            ? 'font-bold text-emerald-200'
-                            : isSelected
-                              ? 'font-bold text-orange-200'
-                              : 'text-slate-500';
-                        const answerLabel = ['A', 'B', 'Γ', 'Δ'][optionIndex] ?? `${optionIndex + 1}`;
-                        return (
-                          <button
-                            key={`${optionIndex}-${option}`}
-                            type="button"
-                            onClick={() => answerCheckQuestion(optionIndex)}
-                            disabled={selectedAnswer !== undefined}
-                            className={`flex items-center gap-2 rounded-full px-3 py-2 text-left text-xs transition-colors disabled:cursor-default ${resultClass} ${selectedAnswer === optionIndex && isCorrect ? 'bg-emerald-400/15' : selectedAnswer === optionIndex ? 'bg-orange-400/15' : 'hover:bg-white/5'}`}
-                          >
-                            <span className={`flex size-6 shrink-0 items-center justify-center rounded-full font-bold ${answerBadgeStyles[optionIndex % answerBadgeStyles.length]}`}>{answerLabel}</span>
-                            {typeof option === 'string' ? option : ''}
-                          </button>
-                        );
-                      })}
+                      {completedSteps.has(index) && (
+                        <Check className="size-4 text-emerald-300/80" />
+                      )}
                     </div>
-                    {selectedAnswer !== undefined && (
-                      <p className={`mt-3 text-xs leading-5 ${selectedAnswer === step.checkQuestion.correctIndex ? 'text-emerald-200' : 'text-orange-200'}`}>
-                        {typeof step.checkQuestion.explanation === 'string' && step.checkQuestion.explanation
-                          ? step.checkQuestion.explanation
-                          : selectedAnswer === step.checkQuestion.correctIndex
-                            ? (lang === 'el' ? 'Μπράβο! Αυτή είναι η σωστή επιλογή.' : 'Well done! That is the correct choice.')
-                            : (lang === 'el' ? 'Καλή προσπάθεια! Δες ξανά τον κανόνα και δοκίμασε το παράδειγμα.' : 'Good try! Review the rule and try the example again.')}
-                      </p>
+
+                    <WhiteboardRenderBoundary fallback={fallbackStepText}>
+                      {/* Handwritten content with realistic moving pencil nib */}
+                      <div className="font-handwriting whitespace-pre-wrap text-[1.08rem] leading-8 text-slate-50 sm:text-[1.18rem] sm:leading-9">
+                        <MarkdownContent>{displayedText}</MarkdownContent>
+                        {isWriting && isPlaying && <ProfessorPencilCursor />}
+                      </div>
+
+                      {/* Colored keyword highlights */}
+                      {showExtras && Array.isArray(step.highlights) && step.highlights.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          {step.highlights.map((highlight, hIdx) => (
+                            typeof highlight?.text === 'string' && highlight.text.trim() ? (
+                              <span
+                                key={`${highlight.text}-${hIdx}`}
+                                className={`font-handwriting rounded-full border px-2.5 py-0.5 text-xs font-bold ${getHighlightBadgeClass(highlight.color)}`}
+                              >
+                                {highlight.text}
+                              </span>
+                            ) : null
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Key emphasis tags */}
+                      {showExtras && Array.isArray(step.emphasis) && step.emphasis.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap gap-2">
+                          {step.emphasis.map((term, eIdx) => (
+                            typeof term === 'string' && term.trim() ? (
+                              <span
+                                key={`${term}-${eIdx}`}
+                                className="font-handwriting text-sm font-extrabold text-amber-200 underline decoration-amber-400/70 decoration-2 underline-offset-4"
+                              >
+                                {term}
+                              </span>
+                            ) : null
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Simplifications (crossed out → clean result) */}
+                      {showExtras && Array.isArray(step.simplifications) && step.simplifications.length > 0 && (
+                        <div className="mt-3 space-y-1">
+                          {step.simplifications.map((change, cIdx) => (
+                            <div key={`${change?.from}-${cIdx}`} className="font-handwriting flex flex-wrap items-center gap-2 text-sm">
+                              <span className="text-rose-200/90 line-through decoration-rose-400 decoration-2">{change.from}</span>
+                              <span className="font-bold text-cyan-300">→</span>
+                              <span className="font-extrabold text-emerald-200">{change.to}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Hand-drawn visual (molecule / reaction / triangle / bars / concept tree) */}
+                      {hasVisual && showVisual && (
+                        <div className="mt-4 rounded-xl border border-white/10 bg-slate-950/65 p-3 sm:p-4 animate-[whiteboard-node-in_420ms_ease-out_both]">
+                          <WhiteboardVisual step={step} id={`${diagramId}-${index}`} lang={lang} />
+                        </div>
+                      )}
+
+                      {/* Short warm professor explanation */}
+                      {showExtras && showNote && (
+                        <p className={`mt-3 flex items-start gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-sm leading-6 ${palette.heading}`}>
+                          <Lightbulb className="mt-1 size-4 shrink-0 text-amber-300" />
+                          <span className="text-slate-100/95">{cleanNote}</span>
+                        </p>
+                      )}
+
+                      {/* Adaptive disappearing mini-quiz */}
+                      {showExtras && hasQuiz && cq && phase !== 'done' && (
+                        <div className="mt-4">
+                          {(phase === 'initial' || phase === 'exiting-correct' || phase === 'exiting-wrong') && (
+                            <div
+                              className={`rounded-xl border border-amber-400/35 bg-amber-950/20 p-3.5 ${phase === 'exiting-correct' || phase === 'exiting-wrong' ? 'animate-quiz-exit pointer-events-none' : ''}`}
+                            >
+                              <p className="font-handwriting mb-2.5 text-sm font-bold text-amber-100">
+                                <span className="mr-1.5" aria-hidden="true">🎯</span>
+                                {cq.question}
+                              </p>
+                              <div className="grid gap-2 sm:grid-cols-2">
+                                {cq.options.map((option, optionIndex) => {
+                                  const isCorrect = optionIndex === cq.correctIndex;
+                                  const isSelected = initialAnswer === optionIndex;
+                                  const stateClass = initialAnswer === undefined
+                                    ? 'border-white/15 bg-slate-900/60 text-slate-100 hover:border-amber-300/60 hover:bg-amber-400/10 cursor-pointer'
+                                    : isCorrect
+                                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100 font-bold'
+                                      : isSelected
+                                        ? 'border-rose-400 bg-rose-500/20 text-rose-100 font-bold'
+                                        : 'border-white/10 bg-slate-950/40 text-slate-500';
+                                  const letter = ['Α', 'Β', 'Γ', 'Δ'][optionIndex] ?? String(optionIndex + 1);
+                                  return (
+                                    <button
+                                      key={`${optionIndex}-${option}`}
+                                      type="button"
+                                      onClick={() => handleInitialQuizAnswer(index, optionIndex)}
+                                      disabled={initialAnswer !== undefined}
+                                      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-all ${stateClass}`}
+                                    >
+                                      <span className={`flex size-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-black ${ANSWER_BADGE_STYLES[optionIndex % ANSWER_BADGE_STYLES.length]}`}>
+                                        {letter}
+                                      </span>
+                                      <span className="font-handwriting text-sm">{option}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {initialAnswer !== undefined && (
+                                <p className={`mt-2.5 text-xs font-semibold leading-5 ${initialAnswer === cq.correctIndex ? 'text-emerald-200' : 'text-amber-200'}`}>
+                                  {initialAnswer === cq.correctIndex
+                                    ? `✓ ${cq.explanation || (lang === 'el' ? 'Μπράβο! Προχωράμε παρακάτω!' : 'Correct! Moving on!')}`
+                                    : (cq.explanation || (lang === 'el' ? 'Κανένα πρόβλημα, ας το δούμε αλλιώς!' : 'No worries, let us look at it another way!'))}
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {(phase === 'retry-quiz' || phase === 'retry-exiting') && cq.retryQuestion && (
+                            <div
+                              className={`space-y-2.5 rounded-xl border border-sky-400/35 bg-sky-950/25 p-3.5 animate-[whiteboard-node-in_360ms_ease-out_both] ${phase === 'retry-exiting' ? 'animate-quiz-exit pointer-events-none' : ''}`}
+                            >
+                              {cq.retryExplanation && (
+                                <p className="font-handwriting flex items-start gap-2 rounded-lg bg-black/25 px-3 py-2 text-xs leading-5 text-sky-100">
+                                  <Lightbulb className="mt-0.5 size-3.5 shrink-0 text-amber-300" />
+                                  <span>{cq.retryExplanation}</span>
+                                </p>
+                              )}
+                              <p className="font-handwriting text-sm font-bold text-sky-100">
+                                <span className="mr-1.5" aria-hidden="true">🤔</span>
+                                {cq.retryQuestion.question}
+                              </p>
+                              <div className="grid gap-2 sm:grid-cols-2">
+                                {cq.retryQuestion.options.map((option, optionIndex) => {
+                                  const isCorrect = optionIndex === cq.retryQuestion?.correctIndex;
+                                  const isSelected = retryAnswer === optionIndex;
+                                  const stateClass = retryAnswer === undefined
+                                    ? 'border-white/15 bg-slate-900/60 text-slate-100 hover:border-sky-300/60 hover:bg-sky-400/10 cursor-pointer'
+                                    : isCorrect
+                                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100 font-bold'
+                                      : isSelected
+                                        ? 'border-rose-400 bg-rose-500/20 text-rose-100 font-bold'
+                                        : 'border-white/10 bg-slate-950/40 text-slate-500';
+                                  const letter = ['Α', 'Β', 'Γ', 'Δ'][optionIndex] ?? String(optionIndex + 1);
+                                  return (
+                                    <button
+                                      key={`retry-${optionIndex}-${option}`}
+                                      type="button"
+                                      onClick={() => handleRetryQuizAnswer(index, optionIndex)}
+                                      disabled={retryAnswer !== undefined}
+                                      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-all ${stateClass}`}
+                                    >
+                                      <span className={`flex size-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-black ${ANSWER_BADGE_STYLES[optionIndex % ANSWER_BADGE_STYLES.length]}`}>
+                                        {letter}
+                                      </span>
+                                      <span className="font-handwriting text-sm">{option}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {retryAnswer !== undefined && (
+                                <p className={`text-xs font-semibold leading-5 ${retryAnswer === cq.retryQuestion.correctIndex ? 'text-emerald-200' : 'text-amber-200'}`}>
+                                  {cq.retryQuestion.explanation || (lang === 'el' ? 'Ωραία, προχωράμε στο επόμενο βήμα!' : 'Great, moving to the next step!')}
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {phase === 'retry-tip' && (
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-400/35 bg-sky-950/25 p-3.5 animate-[whiteboard-node-in_360ms_ease-out_both]">
+                              <p className="font-handwriting flex min-w-0 flex-1 items-start gap-2 text-sm leading-6 text-sky-100">
+                                <Lightbulb className="mt-1 size-4 shrink-0 text-amber-300" />
+                                <span>
+                                  {cq.retryExplanation || cq.explanation || (lang === 'el' ? 'Κράτα την ιδέα από το παραπάνω βήμα και προχωράμε μαζί!' : 'Keep the idea from the step above and let us continue!')}
+                                </span>
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuizPhases((prev) => ({ ...prev, [index]: 'done' }));
+                                  if (index < steps.length - 1 && index === revealedCount - 1) advanceToNextStep();
+                                  else if (index === steps.length - 1) setIsFinished(true);
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 px-3 py-1.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30 cursor-pointer"
+                              >
+                                <Check className="size-3.5" />
+                                <span>{lang === 'el' ? 'Το κατάλαβα' : 'Got it'}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </WhiteboardRenderBoundary>
+
+                    {/* Student-approved "Got it → Next step" CTA right inside the active card */}
+                    {index === activeStepIndex && waitingForStudentApproval && (
+                      <div className="mt-4 flex justify-end border-t border-white/10 pt-3 animate-[whiteboard-node-in_300ms_ease-out_both]">
+                        <button
+                          type="button"
+                          onClick={advanceToNextStep}
+                          className="font-handwriting inline-flex items-center gap-2 rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-4 py-2 text-sm font-bold text-emerald-100 shadow-sm shadow-emerald-500/15 transition-all hover:scale-[1.02] hover:bg-emerald-500/30 cursor-pointer"
+                        >
+                          <Check className="size-4 text-emerald-300" />
+                          <span>{lang === 'el' ? 'Το κατάλαβα' : 'Got it'}</span>
+                          <ArrowRight className="size-4 text-emerald-300" />
+                        </button>
+                      </div>
                     )}
-                  </div>
-                )}
-                </WhiteboardRenderBoundary>
-              </article>
-            );
-          })}
-          <div
-            className="pointer-events-none absolute z-20 flex items-center gap-1.5 text-[10px] font-semibold text-cyan-100 drop-shadow transition-transform duration-300 ease-out"
-            style={{ transform: `translate(${penX}px, ${penY}px)` }}
-            aria-hidden="true"
-          >
-            <PenLine className="size-4 text-cyan-300" />
-            <span className="rounded-full border border-cyan-300/30 bg-slate-950/85 px-2 py-1">Nickbee AI</span>
-          </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
-      <style>{'@keyframes whiteboard-node-in { from { opacity: 0; transform: scale(.85); } to { opacity: 1; transform: scale(1); } }'}</style>
+      {/* Compact icon-first footer controls */}
+      <div className="space-y-2 border-t border-white/10 bg-slate-950/95 px-3 py-2.5">
+        <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent} className="h-1.5 overflow-hidden rounded-full bg-white/10">
+          <div
+            className={`h-full rounded-full transition-[width] duration-300 ${isFinished ? 'bg-emerald-400' : 'bg-gradient-to-r from-cyan-400 to-amber-300'}`}
+            style={{ width: `${progressPercent}%` }}
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Zoom + speed pills */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setZoom((current) => Math.max(0.75, Number((current - 0.1).toFixed(2))))}
+              className="rounded-lg border border-white/10 p-1.5 text-slate-300 hover:border-cyan-300/50 hover:text-white cursor-pointer"
+              title={lang === 'el' ? 'Σμίκρυνση' : 'Zoom out'}
+              aria-label={lang === 'el' ? 'Σμίκρυνση' : 'Zoom out'}
+            >
+              <ZoomOut className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1)}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-[11px] tabular-nums text-slate-300 hover:border-cyan-300/50 hover:text-white cursor-pointer"
+              title="100%"
+            >
+              <LocateFixed className="size-3" />
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((current) => Math.min(1.4, Number((current + 0.1).toFixed(2))))}
+              className="rounded-lg border border-white/10 p-1.5 text-slate-300 hover:border-cyan-300/50 hover:text-white cursor-pointer"
+              title={lang === 'el' ? 'Μεγέθυνση' : 'Zoom in'}
+              aria-label={lang === 'el' ? 'Μεγέθυνση' : 'Zoom in'}
+            >
+              <ZoomIn className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={cycleSpeed}
+              className="ml-1 rounded-lg border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[11px] font-bold tabular-nums text-amber-200 hover:border-amber-300 cursor-pointer"
+              title={lang === 'el' ? 'Ταχύτητα γραφής' : 'Writing speed'}
+              aria-label={lang === 'el' ? 'Ταχύτητα γραφής' : 'Writing speed'}
+            >
+              {speedMultiplier}×
+            </button>
+          </div>
 
-      <div className="space-y-2 border-t border-white/10 px-3 py-3">
-        <div className="flex items-center justify-between text-[11px] text-slate-400">
-          <span>{lang === 'el' ? `Βήμα ${currentStepIndex + 1} από ${stepCount}` : `Step ${currentStepIndex + 1} of ${stepCount}`}</span>
-          <span>{Math.round(((currentStepIndex + 1) / stepCount) * 100)}%</span>
-        </div>
-        <div role="progressbar" aria-valuemin={1} aria-valuemax={stepCount} aria-valuenow={currentStepIndex + 1} className="h-1.5 overflow-hidden rounded-full bg-white/10">
-          <div className="h-full rounded-full bg-cyan-300 transition-[width] duration-300" style={{ width: `${((currentStepIndex + 1) / stepCount) * 100}%` }} />
-        </div>
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <button type="button" onClick={() => moveToStep(stepIndex - 1)} disabled={stepIndex === 0} aria-label={lang === 'el' ? 'Προηγούμενο βήμα' : 'Previous step'} className="rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-200 hover:border-cyan-300/50 disabled:opacity-40">{lang === 'el' ? 'Πίσω' : 'Previous'}</button>
-          <button type="button" onClick={() => setIsPlaying((playing) => !playing)} aria-pressed={isPlaying} className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-300/30 bg-cyan-300/10 px-3 py-2 text-xs font-bold text-cyan-100 hover:bg-cyan-300/20">
-            {isPlaying ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
-            {isPlaying ? (lang === 'el' ? 'Παύση' : 'Pause') : (lang === 'el' ? 'Συνέχεια' : 'Continue')}
-          </button>
-          <button type="button" onClick={repeatStep} aria-label={lang === 'el' ? 'Επανάληψη βήματος' : 'Repeat step'} className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-200 hover:border-cyan-300/50"><RotateCcw className="size-3.5" />{lang === 'el' ? 'Επανάληψη' : 'Replay'}</button>
-          <button type="button" onClick={() => moveToStep(currentStepIndex + 1)} disabled={steps.length === 0 || currentStepIndex === steps.length - 1} aria-label={lang === 'el' ? 'Επόμενο βήμα' : 'Next step'} className="rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-200 hover:border-cyan-300/50 disabled:opacity-40">{lang === 'el' ? 'Μπροστά' : 'Next'}</button>
-          <button type="button" onClick={toggleMute} aria-pressed={isMuted} className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-200 hover:border-cyan-300/50">
-            {isMuted ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
-            {isMuted ? (lang === 'el' ? 'Σίγαση' : 'Muted') : (lang === 'el' ? 'Ήχος' : 'Sound')}
-          </button>
+          {/* Playback icons */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={goPrevious}
+              disabled={revealedCount <= 1}
+              className="rounded-lg border border-white/15 p-2 text-slate-200 hover:border-cyan-300/50 disabled:opacity-35 cursor-pointer"
+              title={lang === 'el' ? 'Προηγούμενο βήμα' : 'Previous step'}
+              aria-label={lang === 'el' ? 'Προηγούμενο βήμα' : 'Previous step'}
+            >
+              <ChevronLeft className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={togglePlayPause}
+              disabled={steps.length === 0}
+              className="rounded-lg border border-cyan-300/40 bg-cyan-400/15 p-2 text-cyan-100 hover:bg-cyan-400/25 disabled:opacity-35 cursor-pointer"
+              title={isFinished ? (lang === 'el' ? 'Από την αρχή' : 'Restart') : isPlaying ? (lang === 'el' ? 'Παύση' : 'Pause') : (lang === 'el' ? 'Συνέχεια' : 'Play')}
+              aria-label={isFinished ? (lang === 'el' ? 'Από την αρχή' : 'Restart') : isPlaying ? (lang === 'el' ? 'Παύση' : 'Pause') : (lang === 'el' ? 'Συνέχεια' : 'Play')}
+            >
+              {isPlaying ? <Pause className="size-4" /> : <Play className="size-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={goNext}
+              disabled={steps.length === 0 || (revealedCount >= steps.length && completedSteps.has(activeStepIndex))}
+              className="rounded-lg border border-white/15 p-2 text-slate-200 hover:border-cyan-300/50 disabled:opacity-35 cursor-pointer"
+              title={lang === 'el' ? 'Επόμενο βήμα' : 'Next step'}
+              aria-label={lang === 'el' ? 'Επόμενο βήμα' : 'Next step'}
+            >
+              <ChevronRight className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setAutoAdvance((enabled) => !enabled)}
+              aria-pressed={autoAdvance}
+              className={`rounded-lg border p-2 transition-colors cursor-pointer ${autoAdvance ? 'border-amber-300/60 bg-amber-400/20 text-amber-200' : 'border-white/15 text-slate-400 hover:border-amber-300/40 hover:text-amber-200'}`}
+              title={autoAdvance ? (lang === 'el' ? 'Αυτόματη μετάβαση: ΕΝΕΡΓΗ' : 'Auto-advance: ON') : (lang === 'el' ? 'Αυτόματη μετάβαση: ΑΝΕΝΕΡΓΗ (περιμένει έγκριση)' : 'Auto-advance: OFF (waits for you)')}
+              aria-label={lang === 'el' ? 'Αυτόματη μετάβαση' : 'Auto-advance'}
+            >
+              <FastForward className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={replayBoard}
+              disabled={steps.length === 0}
+              className="rounded-lg border border-white/15 p-2 text-slate-200 hover:border-amber-300/50 disabled:opacity-35 cursor-pointer"
+              title={lang === 'el' ? 'Επανάληψη' : 'Replay'}
+              aria-label={lang === 'el' ? 'Επανάληψη' : 'Replay'}
+            >
+              <RotateCcw className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={revealAll}
+              disabled={steps.length === 0 || isFinished}
+              className="rounded-lg border border-white/15 p-2 text-emerald-200 hover:border-emerald-300/50 disabled:opacity-35 cursor-pointer"
+              title={lang === 'el' ? 'Εμφάνιση όλων' : 'Show all'}
+              aria-label={lang === 'el' ? 'Εμφάνιση όλων' : 'Show all'}
+            >
+              <ListChecks className="size-4" />
+            </button>
+          </div>
         </div>
       </div>
     </section>
