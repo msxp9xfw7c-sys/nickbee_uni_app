@@ -8,6 +8,7 @@ export const OLLAMA_MODEL_IDS: Record<string, string> = {
 };
 const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
 const OLLAMA_REQUEST_TIMEOUT_MS = 120_000;
+const OLLAMA_KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE || '30m';
 const QUIZ_RETRY_PROMPT = 'Επέστρεψε αποκλειστικά ένα JSON αντικείμενο κουίζ με πεδία title, courseName, difficulty και questions. Κάθε question πρέπει να έχει id, question, ακριβώς 4 options, numeric correctIndex από 0 έως 3 και explanation.';
 const WHITEBOARD_RETRY_PROMPT = 'Επέστρεψε ΜΟΝΟ ένα έγκυρο JSON αντικείμενο χωρίς markdown fences: {"title":"Ακριβής τίτλος","steps":[{"label":"Συγκεκριμένος τίτλος","board":"σύντομες σημειώσεις χωρίς **","note":"διαφορετική φιλική εξήγηση"}]}. 4 έως 6 βήματα.';
 
@@ -290,7 +291,7 @@ export async function executeOllamaTurn({
   );
   const effectiveMode: StudyMode = isWhiteboardMode ? 'whiteboard' : mode;
   const requestMessages: OllamaMessage[] = [
-    { role: 'system', content: buildChatSystemInstruction({ messages, systemInstruction, mode: effectiveMode }) },
+    { role: 'system', content: buildChatSystemInstruction({ messages, systemInstruction, mode: effectiveMode, compact: true }) },
     ...contents,
   ];
 
@@ -309,11 +310,15 @@ export async function executeOllamaTurn({
           model: ollamaModelName,
           messages: messagesForCall,
           stream: false,
+          // Keep the model in RAM. Without this Ollama reloads it after 5 idle minutes.
+          keep_alive: OLLAMA_KEEP_ALIVE,
+          // Thinking models spend minutes on hidden tokens that the app discards.
+          ...(ollamaModelName.includes('thinking') ? { think: false } : {}),
           options: {
             temperature: wantsJson ? 0.3 : 0.45,
             repeat_penalty: 1.12,
             num_ctx: isWhiteboardMode ? 4096 : 6144,
-            num_predict: isWhiteboardMode ? 1800 : 1800,
+            num_predict: isWhiteboardMode ? 1800 : 1200,
           },
           ...(isWhiteboardMode ? { format: WHITEBOARD_JSON_SCHEMA } : mode === 'quiz' ? { format: 'json' } : {}),
         }),
@@ -359,7 +364,7 @@ export async function executeOllamaTurn({
     const boardJson = extractWhiteboardJsonText(text);
     if (!boardJson) {
       const retryMessages: OllamaMessage[] = [
-        { role: 'system', content: buildChatSystemInstruction({ messages, systemInstruction, mode: 'whiteboard' }) },
+        { role: 'system', content: buildChatSystemInstruction({ messages, systemInstruction, mode: 'whiteboard', compact: true }) },
         contents[contents.length - 1],
         { role: 'user', content: WHITEBOARD_RETRY_PROMPT },
       ];

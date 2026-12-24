@@ -417,14 +417,25 @@ const LEAN_WHITEBOARD_INSTRUCTION = `Είσαι ο Ai, ένας ζεστός κ�
 
 Απάντησε στα ελληνικά, ζωντανά, καθαρά και χωρίς επαναλήψεις.`;
 
+// Small local models read a short prompt much faster. This keeps the rules that matter.
+const compactAcademicSystemInstruction = `Είσαι ο Ai, ακαδημαϊκός βοηθός του nickbee.
+Απάντησε στα ελληνικά, με απλή και σαφή γλώσσα. Δίδαξε βήμα-βήμα: κεντρική ιδέα, τύπος ή κανόνας, βήματα, συμπέρασμα.
+Χρησιμοποίησε Markdown. Για τύπους γράψε LaTeX μέσα σε $...$ ή $$...$$.
+Μην επινοείς δεδομένα, αριθμούς, μονάδες ή πηγές. Αν λείπουν κρίσιμα δεδομένα, κάνε μία σύντομη ερώτηση.
+Κράτησε την απάντηση σύντομη, το πολύ 250 λέξεις, χωρίς μεγάλους προλόγους.
+Αν το αίτημα ορίζει συγκεκριμένη μορφή (JSON, κουίζ, πίνακας), επέστρεψε μόνο αυτή τη μορφή.
+Μην αποκαλύπτεις εσωτερικούς συλλογισμούς.`;
+
 export function buildChatSystemInstruction({
   messages,
   systemInstruction,
   mode = 'general',
+  compact = false,
 }: {
   messages: ChatMessage[];
   systemInstruction?: string;
   mode?: StudyMode;
+  compact?: boolean;
 }): string {
   const safeMode: StudyMode = STUDY_MODES.includes(mode) ? mode : 'general';
   const containsImage = messages.some((message) => collectAttachments(message).length > 0);
@@ -437,7 +448,8 @@ export function buildChatSystemInstruction({
   }
   const modeInstruction = MODE_INSTRUCTIONS[safeMode];
   const topicInstruction = `${modeInstruction}${containsImage && safeMode !== 'vision' ? MODE_INSTRUCTIONS.vision : ''}`;
-  return `${academicSystemInstruction}${systemInstruction?.trim() ? `\n${systemInstruction.trim()}` : ''}${topicInstruction}`;
+  const baseInstruction = compact ? compactAcademicSystemInstruction : academicSystemInstruction;
+  return `${baseInstruction}${systemInstruction?.trim() ? `\n${systemInstruction.trim()}` : ''}${topicInstruction}`;
 }
 
 export async function executeChatTurn({ messages, systemInstruction, model = DEFAULT_GEMINI_MODEL, useSearchGrounding = false, apiIndex, apiKeyId, modelOverride, mode = 'general' }: {
