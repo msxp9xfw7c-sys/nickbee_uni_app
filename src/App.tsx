@@ -64,7 +64,7 @@ async function requestChat(payload: Record<string, unknown>): Promise<ChatRespon
   const pollingStartedAt = Date.now();
   while (true) {
     await new Promise((resolve) => window.setTimeout(resolve, 1500));
-    if (Date.now() - pollingStartedAt > 130_000) {
+    if (Date.now() - pollingStartedAt > 200_000) {
       throw new Error('Η AI ανάλυση έληξε χωρίς απόκριση. Δοκίμασε ξανά ή έλεγξε το Ollama.');
     }
     const response = await fetch(`/api/chat/jobs/${encodeURIComponent(created.jobId)}`);

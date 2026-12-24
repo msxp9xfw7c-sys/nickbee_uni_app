@@ -7,7 +7,14 @@ export const OLLAMA_MODEL_IDS: Record<string, string> = {
   'ollama:qwen/qwen3-4b-thinking-2507': 'qwen/qwen3-4b-thinking-2507',
 };
 const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
-const OLLAMA_REQUEST_TIMEOUT_MS = 120_000;
+// One budget for the whole turn, so a retry can never add a second full wait.
+const OLLAMA_REQUEST_TIMEOUT_MS = (() => {
+  const fromEnv = Number(process.env.OLLAMA_TIMEOUT_MS);
+  return Number.isFinite(fromEnv) && fromEnv >= 30_000 ? fromEnv : 180_000;
+})();
+const OLLAMA_MIN_CALL_TIMEOUT_MS = 15_000;
+// Same context size for every mode, so Ollama does not reload the model when the mode changes.
+const OLLAMA_NUM_CTX = 3072;
 const OLLAMA_KEEP_ALIVE = process.env.OLLAMA_KEEP_ALIVE || '30m';
 const QUIZ_RETRY_PROMPT = 'Επέστρεψε αποκλειστικά ένα JSON αντικείμενο κουίζ με πεδία title, courseName, difficulty και questions. Κάθε question πρέπει να έχει id, question, ακριβώς 4 options, numeric correctIndex από 0 έως 3 και explanation.';
 const WHITEBOARD_RETRY_PROMPT = 'Επέστρεψε ΜΟΝΟ ένα έγκυρο JSON αντικείμενο χωρίς markdown fences: {"title":"Ακριβής τίτλος","steps":[{"label":"Συγκεκριμένος τίτλος","board":"σύντομες σημειώσεις χωρίς **","note":"διαφορετική φιλική εξήγηση"}]}. 4 έως 6 βήματα.';
@@ -273,7 +280,11 @@ export async function executeOllamaTurn({
   const ollamaModelName = OLLAMA_MODEL_IDS[requestedModel] || OLLAMA_MODEL_NAME;
   const wantsJson = mode === 'quiz' || isWhiteboardMode;
 
+  const turnStartedAt = Date.now();
+
   const callOllama = async (messagesForCall: OllamaMessage[]): Promise<Response> => {
+    const remaining = OLLAMA_REQUEST_TIMEOUT_MS - (Date.now() - turnStartedAt);
+    const timeoutMs = Math.max(OLLAMA_MIN_CALL_TIMEOUT_MS, remaining);
     try {
       return await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
         method: 'POST',
@@ -290,16 +301,16 @@ export async function executeOllamaTurn({
             // Short answers finish in about 30 seconds on a CPU.
             temperature: wantsJson ? 0.2 : 0.3,
             repeat_penalty: 1.12,
-            num_ctx: isWhiteboardMode ? 2048 : 3072,
-            num_predict: isWhiteboardMode ? 420 : mode === 'quiz' ? 700 : 350,
+            num_ctx: OLLAMA_NUM_CTX,
+            num_predict: isWhiteboardMode ? 560 : mode === 'quiz' ? 700 : 350,
           },
           ...(isWhiteboardMode ? { format: WHITEBOARD_JSON_SCHEMA } : mode === 'quiz' ? { format: 'json' } : {}),
         }),
-        signal: AbortSignal.timeout(OLLAMA_REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       if (error instanceof Error && error.name === 'TimeoutError') {
-        throw new Error('Η σύνδεση με το Ollama ξεπέρασε το χρονικό όριο. Έλεγξε ότι εκτελείται στο http://localhost:11434 και δοκίμασε ξανά.');
+        throw new Error(`Το Ollama άργησε πάνω από ${Math.round(OLLAMA_REQUEST_TIMEOUT_MS / 1000)} δευτ. Έλεγξε ότι εκτελείται στο ${OLLAMA_BASE_URL}, δοκίμασε ξανά, ή επίλεξε μικρότερο μοντέλο (π.χ. gemma3:1b).`);
       }
       const detail = error instanceof Error ? error.message : String(error);
       throw new Error(`Δεν ήταν δυνατή η σύνδεση με το Ollama στο ${OLLAMA_BASE_URL}. Βεβαιώσου ότι εκτελείται και δοκίμασε ξανά. (${detail})`);
