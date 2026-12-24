@@ -276,7 +276,8 @@ function validateWhiteboard(value: unknown): InteractiveWhiteboardData | null {
   if (!value || typeof value !== 'object') return null;
   const candidate = value as { title?: unknown; steps?: unknown };
   if (typeof candidate.title !== 'string' || !Array.isArray(candidate.steps)) return null;
-  if (candidate.steps.length === 0 || candidate.steps.length > 6) return null;
+  // One step is a cut or empty answer. It leaves the board stuck on "Step 1 of 1".
+  if (candidate.steps.length < 2 || candidate.steps.length > 6) return null;
 
   const steps: InteractiveWhiteboardStep[] = [];
   for (const [index, step] of candidate.steps.entries()) {
@@ -419,7 +420,7 @@ function parseMarkdownDiagram(source: string): NonNullable<InteractiveWhiteboard
 
 function parseMarkdownFallback(text: string): InteractiveWhiteboardData | null {
   const headingMatches = [...text.matchAll(/(?:^|\n)#{1,4}[ \t]*(?:Βήμα|Step)[ \t]*\d+[ \t]*[:：-]?[ \t]*([^\n]*)/gi)];
-  if (headingMatches.length === 0 || headingMatches.length > 6) return null;
+  if (headingMatches.length < 2 || headingMatches.length > 6) return null;
 
   const sections = headingMatches.map((heading, index) => {
     const start = (heading.index ?? 0) + heading[0].length;
@@ -531,7 +532,7 @@ function splitIntoFallbackSteps(text: string): InteractiveWhiteboardData | null 
       zone: index === 0 ? 'header' : index === all.length - 1 ? 'bottom-summary' : index % 2 ? 'left-visual' : 'right-math',
     }));
 
-  return steps.length > 0 ? { title, steps } : null;
+  return steps.length > 1 ? { title, steps } : null;
 }
 
 function readJsonLikeStringField(source: string, key: string, start: number, end: number): string | null {

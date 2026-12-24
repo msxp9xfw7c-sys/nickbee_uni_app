@@ -52,14 +52,16 @@ const INTERACTIVE_WHITEBOARD_INSTRUCTION = `
 Μην επινοείς δεδομένα. Χρησιμοποίησε καθιερωμένη ελληνική ορολογία.
 ΑΠΑΓΟΡΕΥΣΗ ΕΠΙΝΟΗΣΗΣ: Αν η εκφώνηση περιέχει μόνο γενικούς συντελεστές α,β,γ ή γράμματα και δεν δίνονται αριθμητικές τιμές, μην εμφανίζεις συγκεκριμένες ρίζες, αριθμητικά παραδείγματα αποτελεσμάτων ή ψευδή δεδομένα. Κράτησε τις ρίζες συμβολικές με x₁ και x₂. Αν δίνονται συγκεκριμένοι αριθμοί, χρησιμοποίησε μόνο αυτούς και έλεγξε αντικατάσταση και διακρίνουσα.`;
 
-// Backstop only. The server stops every model call itself; board answers may need more than a minute.
-const CHAT_JOB_TIMEOUT_MS = 240_000;
+// The server stops a job after 90s. This is a little longer, so the server message wins.
+const CHAT_JOB_TIMEOUT_MS = 120_000;
+const CHAT_FETCH_TIMEOUT_MS = 15_000;
 
 async function requestChat(payload: Record<string, unknown>): Promise<ChatResponse> {
   const createResponse = await fetch('/api/chat/jobs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(CHAT_FETCH_TIMEOUT_MS),
   });
   const created = await createResponse.json() as { jobId?: string; error?: string };
   if (!createResponse.ok || !created.jobId) {
@@ -69,7 +71,15 @@ async function requestChat(payload: Record<string, unknown>): Promise<ChatRespon
   const deadline = Date.now() + CHAT_JOB_TIMEOUT_MS;
   while (Date.now() < deadline) {
     await new Promise((resolve) => window.setTimeout(resolve, 1500));
-    const response = await fetch(`/api/chat/jobs/${encodeURIComponent(created.jobId)}`);
+    let response: Response;
+    try {
+      response = await fetch(`/api/chat/jobs/${encodeURIComponent(created.jobId)}`, {
+        signal: AbortSignal.timeout(CHAT_FETCH_TIMEOUT_MS),
+      });
+    } catch {
+      // One slow poll must not end the request. Try again on the next tick.
+      continue;
+    }
     const job = await response.json() as {
       status?: 'pending' | 'completed' | 'failed';
       result?: ChatResponse;

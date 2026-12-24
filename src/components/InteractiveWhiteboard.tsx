@@ -221,6 +221,14 @@ function WhiteboardVisual({ step, id, lang }: { step: InteractiveWhiteboardStep;
   }
 }
 
+function hashText(text: string): string {
+  let hash = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = (hash * 31 + text.charCodeAt(index)) | 0;
+  }
+  return `${text.length}:${hash}`;
+}
+
 function tokenizeForTypewriter(text: string): string[] {
   const tokens: string[] = [];
   let index = 0;
@@ -272,6 +280,12 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   const writingTimerRef = useRef<number | null>(null);
   const advanceTimerRef = useRef<number | null>(null);
   const speechWatchdogRef = useRef<number | null>(null);
+  const voicesWaitTimerRef = useRef<number | null>(null);
+  // Stable IDs of blocks whose typing already finished. They stay complete for good.
+  const typedOnceRef = useRef<Set<string>>(new Set());
+  // Text already typed for the current block, so polling or a re-render can resume instead of restart.
+  const typedTextRef = useRef('');
+  const typedBlockRef = useRef<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
@@ -300,14 +314,29 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   const fallbackStepText = lang === 'el' ? 'Δεν υπάρχουν αρκετά στοιχεία για αυτό το βήμα.' : 'There is not enough information for this step.';
   const preprocessedBoard = safePrepareBoardText(activeBoardText, fallbackStepText);
   const tokenizedBoard = useMemo(() => tokenizeForTypewriter(preprocessedBoard), [preprocessedBoard]);
+  // The block key ignores the text, so a growing stream keeps the same block identity.
+  const blockKey = `${boardTitle}#${currentStepIndex}`;
+  const stepId = `${blockKey}:${hashText(activeBoardText)}`;
+  const stepsRef = useRef(steps);
+  const stepIndexRef = useRef(stepIndex);
+  const isPlayingRef = useRef(isPlaying);
+  stepsRef.current = steps;
+  stepIndexRef.current = stepIndex;
+  isPlayingRef.current = isPlaying;
+  if (typedBlockRef.current !== blockKey) {
+    typedBlockRef.current = blockKey;
+    typedTextRef.current = '';
+  }
 
   const clearPlaybackTimers = useCallback(() => {
     if (writingTimerRef.current !== null) window.clearInterval(writingTimerRef.current);
     if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current);
     if (speechWatchdogRef.current !== null) window.clearTimeout(speechWatchdogRef.current);
+    if (voicesWaitTimerRef.current !== null) window.clearTimeout(voicesWaitTimerRef.current);
     writingTimerRef.current = null;
     advanceTimerRef.current = null;
     speechWatchdogRef.current = null;
+    voicesWaitTimerRef.current = null;
   }, []);
 
   const stopAudio = useCallback(() => {
@@ -331,21 +360,25 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     utteranceRef.current = null;
   }, []);
 
+  // Read steps and the index from refs so this callback stays stable between renders.
   const scheduleAdvance = useCallback((session: number) => {
     if (!playRef.current || !writingDoneRef.current || !speechDoneRef.current || advanceTimerRef.current !== null) return;
-    if (steps[stepIndex]?.checkQuestion && !checkAnsweredRef.current) return;
+    const currentSteps = stepsRef.current;
+    const index = stepIndexRef.current;
+    // An unanswered question must not freeze the board. Move on after 20s.
+    const waitsForAnswer = Boolean(currentSteps[index]?.checkQuestion && !checkAnsweredRef.current);
     advanceTimerRef.current = window.setTimeout(() => {
       if (session !== sessionRef.current) return;
       advanceTimerRef.current = null;
       stopAudio();
-      if (stepIndex + 1 < steps.length) {
+      if (index + 1 < currentSteps.length) {
         setStepIndex((current) => current + 1);
       } else {
         playRef.current = false;
         setIsPlaying(false);
       }
-    }, 1200);
-  }, [steps, stepIndex, stopAudio]);
+    }, waitsForAnswer ? 20_000 : 1200);
+  }, [stopAudio]);
 
   const centerOnStep = useCallback((index: number, currentZoom = zoom) => {
     const viewport = viewportRef.current;
@@ -407,37 +440,55 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
 
     writingDoneRef.current = tokenizedBoard.length === 0;
     speechDoneRef.current = true;
-    setTypedBoard('');
-    setCompletedSteps((current) => {
-      const next = new Set(current);
-      next.delete(stepIndex);
-      return next;
-    });
 
-    if (!isPlaying) {
+    // Each block types once. A re-render, a poll or a stream update must not restart it.
+    const alreadyTyped = typedOnceRef.current.has(blockKey) || !isPlayingRef.current;
+    if (alreadyTyped) {
+      if (tokenizedBoard.length > 0) typedOnceRef.current.add(blockKey);
+      typedTextRef.current = preprocessedBoard;
       setTypedBoard(preprocessedBoard);
       writingDoneRef.current = true;
-      speechDoneRef.current = true;
-      return () => {
-        controller.abort();
-        clearPlaybackTimers();
-        stopAudio();
-      };
-    }
-
-    let cursor = 0;
-    writingTimerRef.current = window.setInterval(() => {
-      if (!playRef.current || session !== sessionRef.current) return;
-      cursor += 1;
-      setTypedBoard(tokenizedBoard.slice(0, cursor).join(''));
-      if (cursor >= tokenizedBoard.length) {
-        writingDoneRef.current = true;
-        setCompletedSteps((current) => new Set(current).add(stepIndex));
-        if (writingTimerRef.current !== null) window.clearInterval(writingTimerRef.current);
-        writingTimerRef.current = null;
-        scheduleAdvance(session);
+      setCompletedSteps((current) => (current.has(stepIndex) ? current : new Set(current).add(stepIndex)));
+    } else {
+      // Resume a typing run that a re-render interrupted, instead of starting from zero.
+      const previousText = typedTextRef.current;
+      const canResume = previousText.length > 0 && preprocessedBoard.startsWith(previousText);
+      let cursor = 0;
+      if (canResume) {
+        let joined = '';
+        while (cursor < tokenizedBoard.length && joined.length < previousText.length) {
+          joined += tokenizedBoard[cursor];
+          cursor += 1;
+        }
+        setTypedBoard(previousText);
+      } else {
+        typedTextRef.current = '';
+        setTypedBoard('');
       }
-    }, 32);
+      setCompletedSteps((current) => {
+        if (!current.has(stepIndex)) return current;
+        const next = new Set(current);
+        next.delete(stepIndex);
+        return next;
+      });
+
+      writingTimerRef.current = window.setInterval(() => {
+        if (!playRef.current || session !== sessionRef.current) return;
+        cursor += 1;
+        const nextText = tokenizedBoard.slice(0, cursor).join('');
+        typedTextRef.current = nextText;
+        setTypedBoard(nextText);
+        if (cursor >= tokenizedBoard.length) {
+          writingDoneRef.current = true;
+          typedOnceRef.current.add(blockKey);
+          typedTextRef.current = preprocessedBoard;
+          setCompletedSteps((current) => (current.has(stepIndex) ? current : new Set(current).add(stepIndex)));
+          if (writingTimerRef.current !== null) window.clearInterval(writingTimerRef.current);
+          writingTimerRef.current = null;
+          scheduleAdvance(session);
+        }
+      }, 32);
+    }
 
     if (mutedRef.current || !activeSpeech.trim()) {
       speechDoneRef.current = true;
@@ -445,6 +496,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     } else {
       speechDoneRef.current = false;
       const speechText = prepareSpeechText(activeSpeech);
+      let waitedForVoices = false;
       const fallbackToBrowserSpeech = () => {
         if (controller.signal.aborted || session !== sessionRef.current) return;
         if (mutedRef.current) {
@@ -453,6 +505,21 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
           return;
         }
         if (!('speechSynthesis' in window)) {
+          speechDoneRef.current = true;
+          scheduleAdvance(session);
+          return;
+        }
+        // Voices can load a moment later. Wait 1.2s, then move on without speech.
+        if (window.speechSynthesis.getVoices().length === 0) {
+          if (!waitedForVoices) {
+            waitedForVoices = true;
+            voicesWaitTimerRef.current = window.setTimeout(() => {
+              voicesWaitTimerRef.current = null;
+              if (controller.signal.aborted || session !== sessionRef.current) return;
+              fallbackToBrowserSpeech();
+            }, 1200);
+            return;
+          }
           speechDoneRef.current = true;
           scheduleAdvance(session);
           return;
@@ -474,6 +541,8 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
           setTypedBoard(preprocessedBoard);
           writingDoneRef.current = true;
           speechDoneRef.current = true;
+          typedOnceRef.current.add(blockKey);
+          typedTextRef.current = preprocessedBoard;
           scheduleAdvance(session);
         };
         utterance.onerror = () => {
@@ -490,9 +559,11 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
           setTypedBoard(preprocessedBoard);
           writingDoneRef.current = true;
           speechDoneRef.current = true;
+          typedOnceRef.current.add(blockKey);
+          typedTextRef.current = preprocessedBoard;
           speechWatchdogRef.current = null;
           scheduleAdvance(session);
-        }, 45_000);
+        }, 18_000);
         if (!playRef.current) window.speechSynthesis.pause();
       };
       fallbackToBrowserSpeech();
@@ -503,18 +574,21 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
       clearPlaybackTimers();
       stopAudio();
     };
+    // Deps hold only content of this block. Play state, steps and voice change without a restart.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     activeBoardText,
     activeSpeech,
+    blockKey,
     clearPlaybackTimers,
     isActive,
+    preprocessedBoard,
     replayKey,
     scheduleAdvance,
+    stepId,
     stepIndex,
     stopAudio,
     tokenizedBoard,
-    preprocessedBoard,
-    voice,
   ]);
 
   useEffect(() => {

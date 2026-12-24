@@ -27,6 +27,9 @@ type ChatJob = {
 const chatJobs = new Map<string, ChatJob>();
 const CHAT_JOB_TTL_MS = 30 * 60 * 1000;
 const MAX_ACTIVE_CHAT_JOBS = 3;
+// A job must never stay pending forever. The client shows this clear message.
+const CHAT_JOB_DEADLINE_MS = 90_000;
+const CHAT_JOB_DEADLINE_MESSAGE = 'Η ανάλυση άργησε πάνω από 90 δευτερόλεπτα και σταμάτησε. Δοκίμασε ξανά ή άλλαξε μοντέλο.';
 const edgeTtsVoices = new Set(['el-GR-NestorasNeural', 'el-GR-AthinaNeural']);
 const ttsRateLimit = rateLimit({
   windowMs: 60_000,
@@ -367,6 +370,12 @@ app.post('/api/chat/jobs', (req, res) => {
   chatJobs.set(jobId, job);
 
   void (async () => {
+    const deadlineTimer = setTimeout(() => {
+      if (job.status !== 'pending') return;
+      job.error = CHAT_JOB_DEADLINE_MESSAGE;
+      job.completedAt = Date.now();
+      job.status = 'failed';
+    }, CHAT_JOB_DEADLINE_MS);
     try {
       const result = await executeSelectedChatTurn({
         messages,
@@ -377,18 +386,24 @@ app.post('/api/chat/jobs', (req, res) => {
         apiKeyId,
         mode: mode as StudyMode,
       });
-      if (result.keySwitched) resetProviderUsage();
-      job.result = result;
-      job.completedAt = Date.now();
-      job.status = 'completed';
+      if (job.status === 'pending') {
+        if (result.keySwitched) resetProviderUsage();
+        job.result = result;
+        job.completedAt = Date.now();
+        job.status = 'completed';
+      }
     } catch (error: unknown) {
       console.error('Chat job execution error:', error);
-      const errorMessage = error instanceof Error ? error.message : 'Error communicating with AI engine';
-      job.error = errorMessage.startsWith('Όλα τα Google API keys απέτυχαν')
-        ? 'Όλα τα API keys δοκιμάστηκαν και είναι προσωρινά μη διαθέσιμα λόγω ορίου ή φόρτου. Δοκίμασε ξανά σε λίγο.'
-        : errorMessage;
-      job.completedAt = Date.now();
-      job.status = 'failed';
+      if (job.status === 'pending') {
+        const errorMessage = error instanceof Error ? error.message : 'Error communicating with AI engine';
+        job.error = errorMessage.startsWith('Όλα τα Google API keys απέτυχαν')
+          ? 'Όλα τα API keys δοκιμάστηκαν και είναι προσωρινά μη διαθέσιμα λόγω ορίου ή φόρτου. Δοκίμασε ξανά σε λίγο.'
+          : errorMessage;
+        job.completedAt = Date.now();
+        job.status = 'failed';
+      }
+    } finally {
+      clearTimeout(deadlineTimer);
     }
   })();
 
