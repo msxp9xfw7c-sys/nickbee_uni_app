@@ -629,14 +629,25 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     quizTimersRef.current = [];
   }, []);
 
-  const boardSignature = useMemo(
-    () => `${boardTitle}::${initialSteps.map((step) => step.board).join('|')}`,
-    [boardTitle, initialSteps],
-  );
+  // Signature of the real content. A parent render or a poll builds a new board object,
+  // but the text stays the same, so the typing must not restart.
+  const boardSignature = `${boardTitle}::${initialSteps
+    .map((step) => `${cleanBoardText(step.board)}~${cleanBoardText(step.note || step.speech || '')}~${step.checkQuestion?.question ?? ''}`)
+    .join('|')}`;
+  // Last applied content. A new signature means the text really changed.
+  const appliedSignatureRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (appliedSignatureRef.current === boardSignature) return;
+    const isFirstApply = appliedSignatureRef.current === null;
+    appliedSignatureRef.current = boardSignature;
+    // Keep local steps that the student added from inside the board.
+    setSteps((current) => (current.length > initialSteps.length
+      ? [...initialSteps, ...current.slice(initialSteps.length)]
+      : initialSteps));
+    // New text (stream or refresh) must not restart the lesson.
+    if (!isFirstApply) return;
     clearQuizTimers();
-    setSteps(initialSteps);
     setRevealedCount(initialSteps.length > 0 ? 1 : 0);
     setTypedCount(0);
     setCompletedSteps(new Set());
