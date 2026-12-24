@@ -1129,7 +1129,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       {inputBar}
       </div>
 
-      {studyPanelVisible && (
+      {/* The study space stays mounted while it is closed, so the board keeps its
+          writing progress. Closing the panel must not restart the lesson. */}
+      {(
         <>
         <div
           role="separator"
