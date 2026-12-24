@@ -598,19 +598,26 @@ function parseMarkdownFallback(text: string): InteractiveWhiteboardData | null {
   return { title, steps };
 }
 
+function stripStrayMarkdown(text: string): string {
+  return text
+    .replace(/\*\*/g, '')
+    .replace(/__+/g, '')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function makeBoardNotes(content: string): string {
   const lines = content
     .split('\n')
-    .map((line) => line.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, '').trim())
-    .filter(Boolean);
-  const conciseLines = lines.filter((line) =>
-    line.length <= 88 && (!/[.!?]$/.test(line) || /[=<>≤≥±√∑Δπ²³%]/.test(line) || /\\(?:frac|sqrt|Delta|neq|times)/.test(line))
-  );
+    .map((line) => stripStrayMarkdown(line.replace(/^\s*\d+[.)]\s*/, '')))
+    .filter((line) => /[\p{L}\p{N}]{2,}/u.test(line));
+  const conciseLines = lines.filter((line) => line.length <= 120);
   if (conciseLines.length > 0) return conciseLines.slice(0, 6).join('\n');
 
-  const firstSentence = content.split(/[.!?]/)[0].replace(/^\s*(?:θα\s+)?(?:λύσουμε|δούμε|εξετάσουμε|υπολογίσουμε)\s+/i, '').trim();
-  const keywords = firstSentence.match(/[\p{L}\dΔπ√²³]+/gu)?.slice(0, 8) || [];
-  return keywords.join(' · ') || content.replace(/[*_~`#]/g, '').trim().slice(0, 80);
+  const firstSentence = stripStrayMarkdown(content.split(/[.!?]/)[0] || '');
+  return firstSentence.slice(0, 140) || stripStrayMarkdown(content).slice(0, 140);
 }
 
 function splitIntoFallbackSteps(text: string): InteractiveWhiteboardData | null {
@@ -622,31 +629,54 @@ function splitIntoFallbackSteps(text: string): InteractiveWhiteboardData | null 
   if (!normalized) return null;
   if (/^\s*[\[{]/.test(normalized) || /"(?:title|steps|board|speech)"\s*:/.test(normalized)) return null;
 
-  const title = normalized.match(/^#{1,2}\s+(.+)$/m)?.[1]?.trim().slice(0, 180) || 'Διαδραστικός πίνακας';
-  const paragraphs = normalized
-    .split(/\n\s*\n/)
-    .map((paragraph) => paragraph.replace(/^#{1,6}\s+/gm, '').trim())
-    .filter(Boolean);
-  const sourceUnits = paragraphs.flatMap((paragraph) => {
-    const lines = paragraph.split('\n').map((line) => line.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, '').trim()).filter(Boolean);
-    return lines.length > 1 ? lines : [paragraph];
-  });
-  let units = sourceUnits.flatMap((unit) => unit.match(/[^.!?]+[.!?]?/g)?.map((sentence) => sentence.trim()).filter(Boolean) || []);
-  if (units.length === 0) units = [normalized];
+  const headingTitle = normalized.match(/^#{1,2}\s+(.+)$/m)?.[1]?.trim();
+  const boldTitle = normalized.match(/^\s*\*\*([^*\n]{4,70})\*\*/)?.[1]?.trim();
+  const title = stripStrayMarkdown(headingTitle || boldTitle || 'Μάθημα στον Πίνακα').slice(0, 100);
 
-  if (units.length < 4) {
-    const words = normalized.split(/\s+/).filter(Boolean);
-    if (words.length >= 4) {
-      const stepCount = 4;
-      units = Array.from({ length: stepCount }, (_, index) => {
-        const start = Math.floor(index * words.length / stepCount);
-        const end = Math.floor((index + 1) * words.length / stepCount);
-        return words.slice(start, end).join(' ');
-      }).filter(Boolean);
-    }
+  // First try splitting by clean numbered sections ("1. Τίτλος: ..." or "**2. Δομή:** ...").
+  const numberedMatches = [...normalized.matchAll(/(?:^|\n)\s*(?:\*\*)?(\d+)[.)]\s*([^\n:*]{2,60})(?:\*\*)?\s*[:：-]?\s*/g)];
+  if (numberedMatches.length >= 2) {
+    const parsedSteps: InteractiveWhiteboardStep[] = numberedMatches.flatMap((match, index) => {
+      const start = (match.index ?? 0) + match[0].length;
+      const end = numberedMatches[index + 1]?.index ?? normalized.length;
+      const label = stripStrayMarkdown(match[2]).replace(/[:：-]+$/, '').trim();
+      const body = stripStrayMarkdown(normalized.slice(start, end));
+      if (!/[\p{L}\p{N}]{3,}/u.test(body)) return [];
+      const zone: NonNullable<InteractiveWhiteboardStep['zone']> = index === 0
+        ? 'header'
+        : index === numberedMatches.length - 1
+          ? 'bottom-summary'
+          : index % 2
+            ? 'left-visual'
+            : 'right-math';
+      return [{
+        ...(label ? { label: label.slice(0, 40) } : {}),
+        board: body.slice(0, 360),
+        speech: body.slice(0, 360),
+        note: '',
+        emphasis: [],
+        simplifications: [],
+        zone,
+      }];
+    }).slice(0, 6);
+    if (parsedSteps.length >= 2) return { title, steps: parsedSteps };
   }
 
-  const stepCount = Math.min(6, units.length);
+  // Otherwise split by meaningful paragraphs/sentences, discarding junk ("**", "1.", etc.).
+  const paragraphs = normalized
+    .split(/\n\s*\n/)
+    .map((paragraph) => stripStrayMarkdown(paragraph.replace(/^\s*\d+[.)]\s*/, '')))
+    .filter((paragraph) => /[\p{L}\p{N}]{6,}/u.test(paragraph));
+
+  const units = paragraphs.length >= 2
+    ? paragraphs
+    : (stripStrayMarkdown(normalized).match(/[^.!?]+[.!?]?/g) || [])
+      .map((sentence) => sentence.trim())
+      .filter((sentence) => /[\p{L}\p{N}]{6,}/u.test(sentence));
+
+  if (units.length === 0) return null;
+
+  const stepCount = Math.min(6, Math.max(1, units.length));
   const groupedUnits = Array.from({ length: stepCount }, () => [] as string[]);
   units.forEach((unit, index) => {
     groupedUnits[Math.min(stepCount - 1, Math.floor(index * stepCount / units.length))].push(unit);
@@ -654,15 +684,18 @@ function splitIntoFallbackSteps(text: string): InteractiveWhiteboardData | null 
 
   const steps = groupedUnits
     .map((group) => group.join('\n').trim())
-    .filter(Boolean)
-    .map((content, index, all): InteractiveWhiteboardStep => ({
-      board: makeBoardNotes(content),
-      speech: content.replace(/[*_~`#]/g, '').trim(),
-      note: '',
-      emphasis: [],
-      simplifications: [],
-      zone: index === 0 ? 'header' : index === all.length - 1 ? 'bottom-summary' : index % 2 ? 'left-visual' : 'right-math',
-    }));
+    .filter((content) => /[\p{L}\p{N}]{4,}/u.test(content))
+    .map((content, index, all): InteractiveWhiteboardStep => {
+      const boardText = makeBoardNotes(content);
+      return {
+        board: boardText,
+        speech: '',
+        note: '',
+        emphasis: [],
+        simplifications: [],
+        zone: index === 0 ? 'header' : index === all.length - 1 ? 'bottom-summary' : index % 2 ? 'left-visual' : 'right-math',
+      };
+    });
 
   return steps.length > 0 ? { title, steps } : null;
 }

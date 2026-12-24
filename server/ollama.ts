@@ -9,7 +9,62 @@ export const OLLAMA_MODEL_IDS: Record<string, string> = {
 const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, '');
 const OLLAMA_REQUEST_TIMEOUT_MS = 120_000;
 const QUIZ_RETRY_PROMPT = 'Επέστρεψε αποκλειστικά ένα JSON αντικείμενο κουίζ με πεδία title, courseName, difficulty και questions. Κάθε question πρέπει να έχει id, question, ακριβώς 4 options, numeric correctIndex από 0 έως 3 και explanation.';
-const WHITEBOARD_RETRY_PROMPT = 'Επέστρεψε ΜΟΝΟ ένα έγκυρο JSON αντικείμενο: {"title":"Τίτλος","steps":[{"board":"σύντομες σημειώσεις με Unicode","note":"σύντομη εξήγηση"}]}. 4 έως 6 βήματα, χωρίς markdown fences ή άλλο κείμενο.';
+const WHITEBOARD_RETRY_PROMPT = 'Επέστρεψε ΜΟΝΟ ένα έγκυρο JSON αντικείμενο χωρίς markdown fences: {"title":"Ακριβής τίτλος","steps":[{"label":"Συγκεκριμένος τίτλος","board":"σύντομες σημειώσεις χωρίς **","note":"διαφορετική φιλική εξήγηση"}]}. 4 έως 6 βήματα.';
+
+const WHITEBOARD_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' },
+    steps: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 6,
+      items: {
+        type: 'object',
+        properties: {
+          label: { type: 'string' },
+          board: { type: 'string' },
+          note: { type: 'string' },
+          highlights: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                text: { type: 'string' },
+                color: { type: 'string', enum: ['emerald', 'sky', 'amber', 'rose'] },
+              },
+              required: ['text', 'color'],
+            },
+          },
+          visual: { type: 'object' },
+          checkQuestion: {
+            type: 'object',
+            properties: {
+              question: { type: 'string' },
+              options: { type: 'array', items: { type: 'string' } },
+              correctIndex: { type: 'integer' },
+              explanation: { type: 'string' },
+              retryExplanation: { type: 'string' },
+              retryQuestion: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string' },
+                  options: { type: 'array', items: { type: 'string' } },
+                  correctIndex: { type: 'integer' },
+                  explanation: { type: 'string' },
+                },
+                required: ['question', 'options', 'correctIndex'],
+              },
+            },
+            required: ['question', 'options', 'correctIndex'],
+          },
+        },
+        required: ['label', 'board', 'note'],
+      },
+    },
+  },
+  required: ['title', 'steps'],
+} as const;
 
 function stripThinkingTags(text: string): string {
   return text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
@@ -49,15 +104,25 @@ function extractWhiteboardJsonText(rawText: string): string | null {
     try {
       const parsed = JSON.parse(candidate) as { title?: unknown; steps?: unknown };
       if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.steps) || parsed.steps.length === 0) continue;
+      const cleanField = (val: unknown) => typeof val === 'string'
+        ? val.replace(/\*\*/g, '').replace(/__+/g, '').trim()
+        : '';
       const validSteps = parsed.steps
         .filter((step): step is Record<string, unknown> => Boolean(step && typeof step === 'object'))
         .map((step) => {
-          const board = typeof step.board === 'string' ? step.board.trim() : '';
-          const note = typeof step.note === 'string' ? step.note.trim() : (typeof step.speech === 'string' ? step.speech.trim() : '');
-          return { ...step, board, ...(note ? { note } : {}) };
+          const label = cleanField(step.label).replace(/^\d+[.)]\s*/, '').replace(/[:：-]+$/, '').trim();
+          const board = cleanField(step.board);
+          const rawNote = cleanField(step.note || step.speech);
+          const note = rawNote && rawNote.toLowerCase() !== board.toLowerCase() ? rawNote : '';
+          return {
+            ...step,
+            ...(label ? { label: label.slice(0, 48) } : {}),
+            board,
+            ...(note ? { note } : {}),
+          };
         })
-        .filter((step) => step.board.length > 0)
-        .slice(0, 8);
+        .filter((step) => /[\p{L}\p{N}]{2,}/u.test(step.board))
+        .slice(0, 6);
       if (validSteps.length > 0) {
         return JSON.stringify({
           title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : 'Μάθημα',
@@ -250,7 +315,7 @@ export async function executeOllamaTurn({
             num_ctx: isWhiteboardMode ? 4096 : 6144,
             num_predict: isWhiteboardMode ? 1800 : 1800,
           },
-          ...(wantsJson ? { format: 'json' } : {}),
+          ...(isWhiteboardMode ? { format: WHITEBOARD_JSON_SCHEMA } : mode === 'quiz' ? { format: 'json' } : {}),
         }),
         signal: AbortSignal.timeout(OLLAMA_REQUEST_TIMEOUT_MS),
       });

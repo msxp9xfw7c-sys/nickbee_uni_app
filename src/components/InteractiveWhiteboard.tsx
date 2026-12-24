@@ -13,6 +13,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Send,
   Sparkles,
   ZoomIn,
   ZoomOut,
@@ -20,11 +21,12 @@ import {
 import MarkdownContent from '../lib/MarkdownContent';
 import { prepareMarkdown } from '../lib/markdown';
 import type { AppTheme } from '../types';
-import type {
-  InteractiveWhiteboardData,
-  InteractiveWhiteboardStep,
-  MoleculeAtom,
-  MoleculeBond,
+import {
+  parseInteractiveWhiteboard,
+  type InteractiveWhiteboardData,
+  type InteractiveWhiteboardStep,
+  type MoleculeAtom,
+  type MoleculeBond,
 } from '../utils/interactiveWhiteboardParser';
 
 interface InteractiveWhiteboardProps {
@@ -33,6 +35,7 @@ interface InteractiveWhiteboardProps {
   lang: 'el' | 'en';
   isActive?: boolean;
   onActiveStepChange?: (step: InteractiveWhiteboardStep, index: number) => void;
+  onAskInsideBoard?: (prompt: string) => Promise<string>;
 }
 
 type QuizPhase =
@@ -75,29 +78,6 @@ function getHighlightBadgeClass(color: unknown): string {
   return HIGHLIGHT_STYLES.sky;
 }
 
-function getStepLabel(step: InteractiveWhiteboardStep, index: number, total: number, lang: 'el' | 'en'): string {
-  if (step.label && step.label.trim()) return step.label.trim();
-  if (index === 0) return lang === 'el' ? 'Κεντρική Ιδέα' : 'Core Idea';
-  if (index === total - 1 && total > 2) return lang === 'el' ? 'Σύνοψη' : 'Summary';
-  if (step.visual?.type === 'molecule') return lang === 'el' ? 'Μοριακή Δομή' : 'Structure';
-  if (step.visual?.type === 'reaction') return lang === 'el' ? 'Αντίδραση' : 'Reaction';
-  if (index === 1) return lang === 'el' ? 'Δομή / Τύπος' : 'Structure / Formula';
-  return lang === 'el' ? 'Βήμα-Βήμα' : 'Step';
-}
-
-function getElementColor(element: string, customColor?: string): string {
-  if (customColor) return customColor;
-  const clean = element.replace(/[\d₀-₉+-]/g, '').trim();
-  if (/^O/i.test(clean)) return '#fb7185';
-  if (/^N/i.test(clean)) return '#818cf8';
-  if (/^(Cl|F|Br|I)/i.test(clean)) return '#34d399';
-  if (/^S/i.test(clean)) return '#fbbf24';
-  if (/^H$/i.test(clean)) return '#7dd3fc';
-  if (/^R/i.test(clean)) return '#fcd34d';
-  if (/^C/i.test(clean)) return '#f8fafc';
-  return '#a5f3fc';
-}
-
 function cleanBoardText(text: unknown): string {
   if (typeof text !== 'string') return '';
   try {
@@ -111,18 +91,75 @@ function cleanBoardText(text: unknown): string {
       .replace(/\\u03b2/gi, 'β')
       .replace(/\\u03b3/gi, 'γ')
       .replace(/\\u2260/gi, '≠')
-      .replace(/\\\\+n(?=\s|[Α-Ωα-ωA-Za-z])/g, '\n');
+      .replace(/\\\\+n(?=\s|[Α-Ωα-ωA-Za-z])/g, '\n')
+      .replace(/\*\*/g, '')
+      .replace(/__+/g, '');
     const removableLabel = /^(?:#{1,6}\s*)?(?:ΘΕΜΑ\s*[1-4]|Κεντρική\s+ιδέα|Τύπος\s*\/\s*Κανόνας|Αιτιολόγηση\s+βημάτων)\s*[:：\-–—]?\s*/i;
     const askChatLabel = /^\s*(?:#{1,6}\s*)?ΡΩΤΗΣΕ\s+ΤΟ\s+CHAT\s+ΓΙΑ\s+ΑΥΤΟ\s+ΤΟ\s+ΕΡΓΑΛΕΙΟ\b/i;
     const lines = normalizedText
       .split(/\r?\n/)
       .filter((line) => !askChatLabel.test(line))
-      .map((line) => line.replace(removableLabel, '').trim())
-      .filter(Boolean);
+      .map((line) => line.replace(removableLabel, '').replace(/^\s*[-*•]\s+/, '').trim())
+      .filter((line) => /[\p{L}\p{N}]/u.test(line));
     return [...new Set(lines)].join('\n').trim();
   } catch {
     return '';
   }
+}
+
+function isDuplicateNote(boardText: string, noteText: string): boolean {
+  const norm = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const b = norm(boardText);
+  const n = norm(noteText);
+  if (!n || n.length < 3) return true;
+  if (b === n || b.includes(n) || n.includes(b)) return true;
+  const nWords = n.split(' ').filter((word) => word.length > 2);
+  if (nWords.length === 0) return true;
+  const bSet = new Set(b.split(' '));
+  const overlap = nWords.filter((word) => bSet.has(word)).length / nWords.length;
+  return overlap > 0.78;
+}
+
+function getStepLabel(step: InteractiveWhiteboardStep, index: number, total: number, lang: 'el' | 'en'): string {
+  const explicit = step.label?.replace(/\*\*/g, '').replace(/^\d+[.)]\s*/, '').replace(/[:：-]+$/, '').trim();
+  if (explicit && !/^(?:βήμα[- ]βήμα|step)$/i.test(explicit)) return explicit;
+  if (step.visual?.type === 'molecule' && step.visual.molecule?.name) return step.visual.molecule.name;
+  if (step.visual?.type === 'molecule') return lang === 'el' ? 'Μοριακή Δομή' : 'Structure';
+  if (step.visual?.type === 'reaction') return lang === 'el' ? 'Η Αντίδραση' : 'Reaction';
+  if (step.visual?.type === 'triangle') return lang === 'el' ? 'Γεωμετρικό Σχήμα' : 'Geometry';
+  if (step.visual?.type === 'bars') return lang === 'el' ? 'Αναλογία' : 'Visual Ratio';
+  if (index === 0) return lang === 'el' ? 'Βασική Ιδέα' : 'Core Idea';
+  if (index === total - 1 && total > 2) return lang === 'el' ? 'Συμπέρασμα' : 'Takeaway';
+  // Derive a short unique heading from the step's first meaningful words.
+  const firstWords = cleanBoardText(step.board).split(/[\n.!?:]/)[0]?.trim().split(/\s+/).slice(0, 3).join(' ');
+  if (firstWords && firstWords.length >= 4 && firstWords.length <= 28) return firstWords;
+  return lang === 'el' ? `Σημείο ${index + 1}` : `Point ${index + 1}`;
+}
+
+/** Asymmetric Astra-style grid span so colored cards feel lively & varied instead of monotonous. */
+function getCardSpanClass(step: InteractiveWhiteboardStep, index: number, total: number): string {
+  if (index === 0) return 'md:col-span-12';
+  if (step.visual?.type === 'molecule' || step.visual?.type === 'reaction') return 'md:col-span-12';
+  if (step.checkQuestion?.question) return 'md:col-span-12';
+  if (index === total - 1 && total > 2) return 'md:col-span-12';
+  // Alternate 7/5 and 5/7 rhythm for an organic lecture-board look.
+  const pairIndex = Math.floor((index - 1) / 2);
+  const isLeft = (index - 1) % 2 === 0;
+  if (pairIndex % 2 === 0) return isLeft ? 'md:col-span-7' : 'md:col-span-5 md:mt-5';
+  return isLeft ? 'md:col-span-5 md:mt-4' : 'md:col-span-7';
+}
+
+function getElementColor(element: string, customColor?: string): string {
+  if (customColor) return customColor;
+  const clean = element.replace(/[\d₀-₉+-]/g, '').trim();
+  if (/^O/i.test(clean)) return '#fb7185';
+  if (/^N/i.test(clean)) return '#818cf8';
+  if (/^(Cl|F|Br|I)/i.test(clean)) return '#34d399';
+  if (/^S/i.test(clean)) return '#fbbf24';
+  if (/^H$/i.test(clean)) return '#7dd3fc';
+  if (/^R/i.test(clean)) return '#fcd34d';
+  if (/^C/i.test(clean)) return '#f8fafc';
+  return '#a5f3fc';
 }
 
 function safePrepareBoardText(text: unknown, fallback: string): string {
@@ -553,13 +590,18 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   lang,
   isActive = true,
   onActiveStepChange,
+  onAskInsideBoard,
 }) => {
-  const steps = useMemo(
+  const initialSteps = useMemo(
     () => Array.isArray(board?.steps)
-      ? board.steps.filter((step): step is InteractiveWhiteboardStep => Boolean(step && typeof step === 'object'))
+      ? board.steps.filter((step): step is InteractiveWhiteboardStep => Boolean(step && typeof step === 'object' && /[\p{L}\p{N}]/u.test(cleanBoardText(step.board))))
       : [],
     [board?.steps],
   );
+  const [steps, setSteps] = useState<InteractiveWhiteboardStep[]>(initialSteps);
+  const [boardInput, setBoardInput] = useState('');
+  const [isRefining, setIsRefining] = useState(false);
+  const [refineError, setRefineError] = useState('');
   const stepCount = Math.max(steps.length, 1);
   const boardTitle = typeof board?.title === 'string' && board.title.trim() ? board.title : (lang === 'el' ? 'Μάθημα' : 'Lesson');
   const fallbackStepText = lang === 'el' ? 'Δεν υπάρχουν αρκετά στοιχεία για αυτό το βήμα.' : 'Not enough info for this step.';
@@ -593,21 +635,23 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   }, []);
 
   const boardSignature = useMemo(
-    () => `${boardTitle}::${steps.map((step) => step.board).join('|')}`,
-    [boardTitle, steps],
+    () => `${boardTitle}::${initialSteps.map((step) => step.board).join('|')}`,
+    [boardTitle, initialSteps],
   );
 
   useEffect(() => {
     clearQuizTimers();
-    setRevealedCount(steps.length > 0 ? 1 : 0);
+    setSteps(initialSteps);
+    setRevealedCount(initialSteps.length > 0 ? 1 : 0);
     setTypedCount(0);
     setCompletedSteps(new Set());
     setQuizPhases({});
     setQuizAnswers({});
     setRetryAnswers({});
+    setRefineError('');
     setIsFinished(false);
-    setIsPlaying(steps.length > 0);
-  }, [boardSignature, steps.length, clearQuizTimers]);
+    setIsPlaying(initialSteps.length > 0);
+  }, [boardSignature, initialSteps, clearQuizTimers]);
 
   useEffect(() => () => clearQuizTimers(), [clearQuizTimers]);
 
@@ -835,6 +879,43 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     quizTimersRef.current.push(t1, t2);
   };
 
+  const submitInsideBoard = async (customText?: string) => {
+    const request = (customText ?? boardInput).trim();
+    if (!request || !onAskInsideBoard || isRefining) return;
+    setIsRefining(true);
+    setRefineError('');
+    const currentSummary = steps
+      .slice(0, revealedCount)
+      .map((item, idx) => `${idx + 1}. [${getStepLabel(item, idx, steps.length, lang)}] ${cleanBoardText(item.board)}`)
+      .join('\n');
+    const prompt = [
+      `Θέμα πίνακα: ${boardTitle}`,
+      `Τι έχει ήδη γραφτεί στον πίνακα:\n${currentSummary}`,
+      `Αίτημα μαθητή ΤΩΡΑ πάνω στον πίνακα: ${request}`,
+      'Δημιούργησε 1 έως 2 ΝΕΑ βήματα διάλεξης που απαντούν ακριβώς σε αυτό το αίτημα (π.χ. πιο απλή εξήγηση, νέο παράδειγμα, σχέδιο molecule/reaction/diagram ή checkQuestion κουίζ). Μην επαναλαμβάνεις όσα έχουν ήδη γραφτεί. Επέστρεψε ΜΟΝΟ έγκυρο JSON {"title":"...","steps":[{"label":"Συγκεκριμένος τίτλος","board":"...","note":"...","visual":{"type":"none"}}]} χωρίς ** ή markdown fences.',
+    ].join('\n\n');
+
+    try {
+      const responseText = await onAskInsideBoard(prompt);
+      const parsed = parseInteractiveWhiteboard(responseText, true);
+      const additions = parsed.board?.steps.filter((step) => /[\p{L}\p{N}]{2,}/u.test(cleanBoardText(step.board))) || [];
+      if (additions.length === 0) {
+        throw new Error(lang === 'el' ? 'Δεν δημιουργήθηκε νέο βήμα. Δοκίμασε ξανά.' : 'Could not add a new step. Please try again.');
+      }
+      const nextStartIndex = steps.length;
+      setSteps((prev) => [...prev, ...additions]);
+      setRevealedCount(nextStartIndex + 1);
+      setTypedCount(0);
+      setIsFinished(false);
+      setIsPlaying(true);
+      setBoardInput('');
+    } catch (error) {
+      setRefineError(error instanceof Error ? error.message : (lang === 'el' ? 'Αποτυχία ενημέρωσης πίνακα.' : 'Failed to update board.'));
+    } finally {
+      setIsRefining(false);
+    }
+  };
+
   const visibleSteps = steps.slice(0, revealedCount);
   const progressPercent = Math.round((Math.min(revealedCount, stepCount) / stepCount) * 100);
   const activeQuizPhase = quizPhases[activeStepIndex] || 'initial';
@@ -908,26 +989,21 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
               <p className="font-handwriting text-base">{fallbackStepText}</p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-12 md:gap-5">
               {visibleSteps.map((step, index) => {
                 const palette = ACCENT_PALETTE[index % ACCENT_PALETTE.length];
                 const stepLabel = getStepLabel(step, index, steps.length, lang);
                 const isWriting = index === activeStepIndex && !completedSteps.has(index);
                 const prepared = preparedSteps[index];
-                const displayedText = isWriting
-                  ? prepared.tokens.slice(0, typedCount).join('')
-                  : prepared.text;
+                const cleanBoard = cleanBoardText(step.board);
+                const rawLiveText = prepared.tokens.slice(0, typedCount).join('');
+                const displayedText = isWriting ? rawLiveText : prepared.text;
                 const cleanNote = cleanBoardText(step.note || step.speech || '');
-                const showNote = cleanNote && cleanNote.toLowerCase() !== cleanBoardText(step.board).toLowerCase();
+                const showNote = !isDuplicateNote(cleanBoard, cleanNote);
                 const hasVisual = Boolean((step.visual && step.visual.type !== 'none') || step.diagram);
                 const showVisual = !isWriting || (prepared.tokens.length > 0 && typedCount >= Math.ceil(prepared.tokens.length * 0.4));
                 const showExtras = !isWriting;
-                const isWideCard =
-                  index === 0 ||
-                  (index === steps.length - 1 && steps.length > 2) ||
-                  step.visual?.type === 'molecule' ||
-                  step.visual?.type === 'reaction' ||
-                  Boolean(step.checkQuestion?.question);
+                const cardSpanClass = getCardSpanClass(step, index, steps.length);
 
                 const cq = step.checkQuestion;
                 const hasQuiz = Boolean(cq && typeof cq.question === 'string' && Array.isArray(cq.options) && cq.options.length > 0);
@@ -939,25 +1015,36 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                   <article
                     key={`${index}-${step.board.slice(0, 20)}`}
                     ref={index === activeStepIndex ? activeCardRef : undefined}
-                    className={`relative rounded-2xl border ${palette.border} ${palette.bg} p-4 sm:p-5 backdrop-blur-xs shadow-lg shadow-black/30 animate-[whiteboard-node-in_380ms_ease-out_both] ${isWideCard ? 'md:col-span-2' : index % 2 === 0 ? 'md:mt-3' : ''}`}
+                    className={`relative rounded-2xl border ${palette.border} ${palette.bg} p-4 sm:p-5 backdrop-blur-xs shadow-lg shadow-black/30 animate-[whiteboard-node-in_380ms_ease-out_both] ${cardSpanClass}`}
                   >
-                    {/* Structured lecture badge */}
+                    {/* Structured topic-specific lecture badge + flow arrow */}
                     <div className="mb-3 flex items-center justify-between gap-2">
                       <span className={`font-handwriting inline-flex items-center gap-2 rounded-full border px-3 py-0.5 text-xs font-extrabold ${palette.badge}`}>
                         <span className="tabular-nums">{index + 1}.</span>
                         <span>{stepLabel}</span>
                       </span>
-                      {completedSteps.has(index) && (
-                        <Check className="size-4 text-emerald-300/80" />
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {index < steps.length - 1 && (
+                          <span className={`text-xs opacity-60 ${palette.heading}`} aria-hidden="true">→</span>
+                        )}
+                        {completedSteps.has(index) && (
+                          <Check className="size-4 text-emerald-300/80" />
+                        )}
+                      </div>
                     </div>
 
                     <WhiteboardRenderBoundary fallback={fallbackStepText}>
-                      {/* Handwritten content with realistic moving pencil nib */}
-                      <div className="font-handwriting whitespace-pre-wrap text-[1.08rem] leading-8 text-slate-50 sm:text-[1.18rem] sm:leading-9">
-                        <MarkdownContent>{displayedText}</MarkdownContent>
-                        {isWriting && isPlaying && <ProfessorPencilCursor />}
-                      </div>
+                      {/* Handwritten content: INLINE span while typing so pencil ALWAYS hugs the exact last letter! */}
+                      {isWriting ? (
+                        <p className="font-handwriting whitespace-pre-wrap text-[1.08rem] leading-8 text-slate-50 sm:text-[1.18rem] sm:leading-9">
+                          <span>{displayedText}</span>
+                          {isPlaying && <ProfessorPencilCursor />}
+                        </p>
+                      ) : (
+                        <div className="font-handwriting whitespace-pre-wrap text-[1.08rem] leading-8 text-slate-50 sm:text-[1.18rem] sm:leading-9">
+                          <MarkdownContent>{displayedText}</MarkdownContent>
+                        </div>
+                      )}
 
                       {/* Colored keyword highlights */}
                       {showExtras && Array.isArray(step.highlights) && step.highlights.length > 0 && (
@@ -1165,6 +1252,71 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
           )}
         </div>
       </div>
+
+      {/* Live in-board interactive bar — steer the professor right on the canvas! */}
+      {onAskInsideBoard && (
+        <div className="border-t border-white/10 bg-slate-900/70 px-3 py-2.5 space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(lang === 'el'
+              ? [
+                  { icon: '💡', label: 'Πιο απλά', prompt: 'Εξήγησε το τελευταίο βήμα πολύ πιο απλά, με καθημερινό παράδειγμα.' },
+                  { icon: '✏️', label: 'Παράδειγμα', prompt: 'Δώσε μου ένα συγκεκριμένο, λυμένο παράδειγμα πάνω σε αυτό.' },
+                  { icon: '🎨', label: 'Σχέδιο', prompt: 'Φτιάξε μου ένα οπτικό διάγραμμα ή χημική δομή (molecule/reaction/diagram) που να το δείχνει καθαρά.' },
+                  { icon: '🎯', label: 'Κουίζ', prompt: 'Κάνε μου ένα σύντομο διαδραστικό checkQuestion κουίζ με retryQuestion για να δω αν το κατάλαβα.' },
+                ]
+              : [
+                  { icon: '💡', label: 'Simpler', prompt: 'Explain the last step much more simply with an everyday analogy.' },
+                  { icon: '✏️', label: 'Example', prompt: 'Give me one concrete worked example on this.' },
+                  { icon: '🎨', label: 'Visual', prompt: 'Draw a visual diagram or chemical structure (molecule/reaction/diagram) showing this clearly.' },
+                  { icon: '🎯', label: 'Quiz', prompt: 'Ask me a short interactive checkQuestion quiz with retryQuestion to check understanding.' },
+                ]
+            ).map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                disabled={isRefining}
+                onClick={() => void submitInsideBoard(chip.prompt)}
+                className="font-handwriting inline-flex items-center gap-1 rounded-full border border-white/15 bg-slate-950/70 px-2.5 py-1 text-[11px] font-bold text-slate-200 transition hover:border-amber-400/50 hover:bg-amber-400/10 hover:text-amber-100 disabled:opacity-40 cursor-pointer"
+              >
+                <span aria-hidden="true">{chip.icon}</span>
+                <span>{chip.label}</span>
+              </button>
+            ))}
+            {isRefining && (
+              <span className="ml-auto font-handwriting inline-flex items-center gap-1.5 text-[11px] text-amber-200 animate-pulse">
+                <Sparkles className="size-3" />
+                {lang === 'el' ? 'Γράφει στον πίνακα…' : 'Writing on board…'}
+              </span>
+            )}
+          </div>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitInsideBoard();
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={boardInput}
+              onChange={(event) => setBoardInput(event.target.value)}
+              disabled={isRefining}
+              placeholder={lang === 'el' ? 'Ρώτησε ή άλλαξε τη συνέχεια εδώ στον πίνακα…' : 'Ask or steer the lesson right here on the board…'}
+              className="font-handwriting min-w-0 flex-1 rounded-xl border border-white/15 bg-slate-950/90 px-3 py-1.5 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-cyan-400/60"
+            />
+            <button
+              type="submit"
+              disabled={!boardInput.trim() || isRefining}
+              className="flex shrink-0 items-center justify-center rounded-xl border border-cyan-300/40 bg-cyan-400/20 p-2 text-cyan-100 hover:bg-cyan-400/30 disabled:opacity-40 cursor-pointer"
+              title={lang === 'el' ? 'Αποστολή στον πίνακα' : 'Send to board'}
+              aria-label={lang === 'el' ? 'Αποστολή στον πίνακα' : 'Send to board'}
+            >
+              <Send className="size-4" />
+            </button>
+          </form>
+          {refineError && <p className="text-[11px] text-rose-300">{refineError}</p>}
+        </div>
+      )}
 
       {/* Compact icon-first footer controls */}
       <div className="space-y-2 border-t border-white/10 bg-slate-950/95 px-3 py-2.5">

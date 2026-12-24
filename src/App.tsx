@@ -497,6 +497,20 @@ export default function App() {
     updateConversationTab(tabId, (tab) => ({ ...tab, apiKeyId }));
   };
 
+  // Run an in-place whiteboard follow-up without leaving or replacing the current board.
+  const handleBoardFollowup = async (prompt: string): Promise<string> => {
+    const requestModel = activeTab.modelId || selectedModel;
+    const data = await requestChat({
+      messages: [{ role: 'user', text: prompt }],
+      useSearchGrounding: false,
+      model: requestModel,
+      apiKeyId: activeTab.apiKeyId,
+      mode: 'whiteboard',
+      systemInstruction: INTERACTIVE_WHITEBOARD_INSTRUCTION,
+    });
+    return data.text || '';
+  };
+
   const handleClearActiveTabHistory = () => {
     if (messages.length === 0) return;
     const confirmed = window.confirm(
@@ -749,6 +763,7 @@ export default function App() {
               chemistryWorkspaceRequest={chemistryWorkspaceRequest}
               layoutMode={layoutMode}
               onSendMessage={handleSendMessage}
+              onBoardFollowup={handleBoardFollowup}
               studyMode={studyMode}
               onQuickCommand={(cmd) => {
                 if (cmd === 'upload') {

@@ -54,6 +54,7 @@ interface ChatAreaProps {
   chemistryWorkspaceRequest: number;
   layoutMode: 'mobile' | 'desktop';
   onSendMessage?: (text: string, attachments?: MultimodalAttachment[], mode?: StudyMode, displayText?: string) => Promise<string | undefined> | string | undefined;
+  onBoardFollowup?: (prompt: string) => Promise<string>;
   studyMode: StudyMode;
   interactiveBoardEnabled: boolean;
   currentTheme: AppTheme;
@@ -190,6 +191,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   chemistryWorkspaceRequest,
   layoutMode,
   onSendMessage,
+  onBoardFollowup,
   studyMode,
   interactiveBoardEnabled,
   currentTheme,
@@ -361,6 +363,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             lang={lang}
             isActive={studyPanelVisible && selectedStudyId === msg.id}
             onActiveStepChange={(step, index) => reportActiveWhiteboardStep(msg.id, interactiveWhiteboard.title, step, index, interactiveWhiteboard.steps.length)}
+            onAskInsideBoard={onBoardFollowup}
           />
         ),
       }];
@@ -429,6 +432,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             lang={lang}
             isActive={studyPanelVisible && selectedStudyId === msg.id}
             onActiveStepChange={(step, index) => reportActiveWhiteboardStep(msg.id, interactiveWhiteboard.title, step, index, interactiveWhiteboard.steps.length)}
+            onAskInsideBoard={onBoardFollowup}
           />
         ),
       }];
