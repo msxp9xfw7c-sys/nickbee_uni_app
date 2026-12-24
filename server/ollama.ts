@@ -287,10 +287,11 @@ export async function executeOllamaTurn({
           // Thinking models spend minutes on hidden tokens that the app discards.
           ...(ollamaModelName.includes('thinking') ? { think: false } : {}),
           options: {
-            temperature: wantsJson ? 0.3 : 0.45,
+            // Short answers finish in about 30 seconds on a CPU.
+            temperature: wantsJson ? 0.2 : 0.3,
             repeat_penalty: 1.12,
-            num_ctx: isWhiteboardMode ? 4096 : 6144,
-            num_predict: isWhiteboardMode ? 1800 : 1200,
+            num_ctx: isWhiteboardMode ? 2048 : 3072,
+            num_predict: isWhiteboardMode ? 420 : mode === 'quiz' ? 700 : 350,
           },
           ...(isWhiteboardMode ? { format: WHITEBOARD_JSON_SCHEMA } : mode === 'quiz' ? { format: 'json' } : {}),
         }),
