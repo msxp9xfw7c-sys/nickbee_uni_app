@@ -38,7 +38,6 @@ import { parseExamFromText } from '../utils/examParser';
 import { parseConceptMapFromText } from '../utils/conceptMapParser';
 import { parseInteractiveWhiteboard } from '../utils/interactiveWhiteboardParser';
 import type { InteractiveWhiteboardData, InteractiveWhiteboardStep } from '../utils/interactiveWhiteboardParser';
-import { getReliableResponseEstimate } from '../utils/responseTimeEstimator';
 import { parseWhiteboardBlock, WhiteboardSteps } from './WhiteboardSteps';
 import { InteractiveWhiteboard } from './InteractiveWhiteboard';
 
@@ -267,16 +266,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return () => window.clearInterval(timer);
   }, [isGenerating]);
 
-  const pendingUserMessage = isGenerating ? [...messages].reverse().find((message) => message.role === 'user') : undefined;
-  const estimateMode = pendingUserMessage?.requestMode || (interactiveBoardEnabled ? 'interactive_board' : studyMode);
-  const estimatedResponseSeconds = pendingUserMessage
-    ? getReliableResponseEstimate(
-      pendingUserMessage.requestModel || selectedModel,
-      estimateMode,
-      getUserPrompt(pendingUserMessage),
-      pendingUserMessage.attachments?.length ?? (pendingUserMessage.attachment ? 1 : 0),
-    )
-    : null;
   const elapsedSeconds = new Intl.NumberFormat(lang === 'el' ? 'el-GR' : 'en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
     .format(generationElapsedMs / 1000);
   const reportActiveWhiteboardStep = React.useCallback((
@@ -1125,32 +1114,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             />
           </div>
           <div className={`p-3.5 rounded-xl ${currentTheme.classes.bgPanel} border ${currentTheme.classes.borderPrimary} text-xs text-amber-300 flex items-center gap-2 shadow-sm font-mono`}>
-            <div className="flex space-x-1">
-              <div
-                className="w-2 h-2 rounded-full bg-amber-400 animate-bounce"
-                style={{ animationDelay: '0ms' }}
-              />
-              <div
-                className="w-2 h-2 rounded-full bg-amber-400 animate-bounce"
-                style={{ animationDelay: '150ms' }}
-              />
-              <div
-                className="w-2 h-2 rounded-full bg-amber-400 animate-bounce"
-                style={{ animationDelay: '300ms' }}
-              />
-            </div>
+            <Sparkles className="w-4 h-4 text-amber-300 animate-pulse" />
             <span className="font-semibold text-amber-200">
               {lang === 'el'
                 ? `Σκέφτεται... ${elapsedSeconds} δευτ.`
                 : `Thinking... ${elapsedSeconds}s`}
             </span>
-            {estimatedResponseSeconds !== null && (
-              <span className="ml-auto text-[10px] text-slate-400 opacity-70">
-                {lang === 'el'
-                  ? `≈ ${new Intl.NumberFormat('el-GR', { maximumFractionDigits: 0 }).format(estimatedResponseSeconds)} δευτ.`
-                  : `≈ ${new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(estimatedResponseSeconds)}s`}
-              </span>
-            )}
           </div>
         </div>
       )}

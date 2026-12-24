@@ -1,18 +1,11 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight,
   Check,
-  ChevronLeft,
-  ChevronRight,
-  FastForward,
+  HelpCircle,
   Lightbulb,
-  ListChecks,
   LocateFixed,
   Maximize2,
   Minimize2,
-  Pause,
-  Play,
-  RotateCcw,
   Send,
   Sparkles,
   ZoomIn,
@@ -197,7 +190,6 @@ function tokenizeForHandwriting(text: string): string[] {
 function ProfessorPencilCursor() {
   return (
     <span className="relative ml-0.5 inline-flex items-end align-baseline" aria-hidden="true">
-      <span className="absolute -bottom-0.5 -left-0.5 size-2 rounded-full bg-amber-300/90 blur-[1px] animate-ink-dot" />
       <svg
         viewBox="0 0 28 28"
         className="h-6 w-6 -translate-y-0.5 drop-shadow-[0_2px_8px_rgba(251,191,36,0.55)] animate-pencil-write"
@@ -615,6 +607,9 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   const [autoAdvance, setAutoAdvance] = useState(false);
   const [speedMultiplier, setSpeedMultiplier] = useState<(typeof SPEED_OPTIONS)[number]>(1);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const panDragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Adaptive quiz state per step
@@ -932,6 +927,55 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     activeStepIndex < steps.length - 1 &&
     !activeHasPendingQuiz;
 
+  const handleCanvasWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      setZoom((current) => event.deltaY > 0
+        ? Math.max(0.75, Number((current - 0.1).toFixed(2)))
+        : Math.min(1.4, Number((current + 0.1).toFixed(2))));
+    }
+  };
+
+  const handleCanvasPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('button, input, textarea, a')) return;
+    panDragRef.current = {
+      startX: event.clientX,
+      startY: event.clientY,
+      panX: pan.x,
+      panY: pan.y,
+    };
+    setIsPanning(true);
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const handleCanvasPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = panDragRef.current;
+    if (!drag) return;
+    setPan({
+      x: drag.panX + event.clientX - drag.startX,
+      y: drag.panY + event.clientY - drag.startY,
+    });
+  };
+
+  const endCanvasPan = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!panDragRef.current) return;
+    panDragRef.current = null;
+    setIsPanning(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const handleNotUnderstood = () => {
+    void submitInsideBoard(
+      lang === 'el'
+        ? 'Δεν κατάλαβα το τελευταίο μέρος. Εξήγησέ το ξανά πολύ πιο απλά, χρησιμοποιώντας ένα καθημερινό παράδειγμα και χωρίς επανάληψη των ίδιων λέξεων.'
+        : 'I did not understand the last part. Explain it again much more simply, using one everyday example and without repeating the same wording.',
+    );
+  };
+
   return (
     <section
       className={`flex min-h-0 flex-col overflow-hidden border ${currentTheme.classes.borderPrimary} bg-slate-950 text-slate-100 shadow-2xl ${isFullscreen ? 'fixed inset-0 z-50 h-dvh w-screen rounded-none border-0' : 'rounded-2xl'}`}
@@ -953,9 +997,6 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
               {lang === 'el' ? 'Τέλος' : 'Done'}
             </span>
           )}
-          <span className="rounded-md bg-white/5 px-2 py-0.5 text-[11px] font-bold tabular-nums text-cyan-200">
-            {Math.min(revealedCount, stepCount)}/{stepCount}
-          </span>
           <button
             type="button"
             onClick={() => setIsFullscreen((full) => !full)}
@@ -971,7 +1012,12 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
       {/* Handwritten Astra-style blackboard canvas */}
       <div
         ref={viewportRef}
-        className={`relative overflow-y-auto overflow-x-auto px-4 py-5 sm:px-6 sm:py-6 ${isFullscreen ? 'min-h-0 flex-1' : 'max-h-[min(70vh,760px)] min-h-92'}`}
+        className={`relative overflow-y-auto overflow-x-auto px-4 py-5 sm:px-6 sm:py-6 select-none ${isPanning ? 'cursor-grabbing' : 'cursor-grab'} ${isFullscreen ? 'min-h-0 flex-1' : 'max-h-[min(70vh,760px)] min-h-92'}`}
+        onWheel={handleCanvasWheel}
+        onPointerDown={handleCanvasPointerDown}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerUp={endCanvasPan}
+        onPointerCancel={endCanvasPan}
         style={{
           backgroundColor: '#071420',
           backgroundImage:
@@ -981,7 +1027,10 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
       >
         <div
           className="mx-auto max-w-4xl origin-top transition-transform duration-200"
-          style={{ transform: zoom === 1 ? undefined : `scale(${zoom})`, width: zoom > 1 ? `${Math.round(100 / zoom)}%` : undefined }}
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            width: zoom > 1 ? `${Math.round(100 / zoom)}%` : undefined,
+          }}
         >
           {steps.length === 0 ? (
             <div className="flex min-h-56 flex-col items-center justify-center gap-2 text-center text-slate-300">
@@ -1241,7 +1290,6 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                         >
                           <Check className="size-4 text-emerald-300" />
                           <span>{lang === 'el' ? 'Το κατάλαβα' : 'Got it'}</span>
-                          <ArrowRight className="size-4 text-emerald-300" />
                         </button>
                       </div>
                     )}
@@ -1318,118 +1366,15 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
         </div>
       )}
 
-      {/* Compact icon-first footer controls */}
-      <div className="space-y-2 border-t border-white/10 bg-slate-950/95 px-3 py-2.5">
-        <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent} className="h-1.5 overflow-hidden rounded-full bg-white/10">
-          <div
-            className={`h-full rounded-full transition-[width] duration-300 ${isFinished ? 'bg-emerald-400' : 'bg-gradient-to-r from-cyan-400 to-amber-300'}`}
-            style={{ width: `${progressPercent}%` }}
-          />
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-slate-950/95 px-3 py-2.5">
+        <div className="flex items-center gap-1">
+          <button type="button" onClick={() => setZoom((current) => Math.max(0.75, Number((current - 0.1).toFixed(2))))} className="rounded-lg border border-white/10 p-1.5 text-slate-300 hover:border-cyan-300/50 hover:text-white cursor-pointer" title={lang === 'el' ? 'Σμίκρυνση' : 'Zoom out'} aria-label={lang === 'el' ? 'Σμίκρυνση' : 'Zoom out'}><ZoomOut className="size-3.5" /></button>
+          <button type="button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-[11px] tabular-nums text-slate-300 hover:border-cyan-300/50 hover:text-white cursor-pointer" title={lang === 'el' ? 'Επαναφορά θέσης' : 'Reset view'}><LocateFixed className="size-3" />{Math.round(zoom * 100)}%</button>
+          <button type="button" onClick={() => setZoom((current) => Math.min(1.4, Number((current + 0.1).toFixed(2))))} className="rounded-lg border border-white/10 p-1.5 text-slate-300 hover:border-cyan-300/50 hover:text-white cursor-pointer" title={lang === 'el' ? 'Μεγέθυνση' : 'Zoom in'} aria-label={lang === 'el' ? 'Μεγέθυνση' : 'Zoom in'}><ZoomIn className="size-3.5" /></button>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {/* Zoom + speed pills */}
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setZoom((current) => Math.max(0.75, Number((current - 0.1).toFixed(2))))}
-              className="rounded-lg border border-white/10 p-1.5 text-slate-300 hover:border-cyan-300/50 hover:text-white cursor-pointer"
-              title={lang === 'el' ? 'Σμίκρυνση' : 'Zoom out'}
-              aria-label={lang === 'el' ? 'Σμίκρυνση' : 'Zoom out'}
-            >
-              <ZoomOut className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom(1)}
-              className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-[11px] tabular-nums text-slate-300 hover:border-cyan-300/50 hover:text-white cursor-pointer"
-              title="100%"
-            >
-              <LocateFixed className="size-3" />
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((current) => Math.min(1.4, Number((current + 0.1).toFixed(2))))}
-              className="rounded-lg border border-white/10 p-1.5 text-slate-300 hover:border-cyan-300/50 hover:text-white cursor-pointer"
-              title={lang === 'el' ? 'Μεγέθυνση' : 'Zoom in'}
-              aria-label={lang === 'el' ? 'Μεγέθυνση' : 'Zoom in'}
-            >
-              <ZoomIn className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={cycleSpeed}
-              className="ml-1 rounded-lg border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[11px] font-bold tabular-nums text-amber-200 hover:border-amber-300 cursor-pointer"
-              title={lang === 'el' ? 'Ταχύτητα γραφής' : 'Writing speed'}
-              aria-label={lang === 'el' ? 'Ταχύτητα γραφής' : 'Writing speed'}
-            >
-              {speedMultiplier}×
-            </button>
-          </div>
-
-          {/* Playback icons */}
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={goPrevious}
-              disabled={revealedCount <= 1}
-              className="rounded-lg border border-white/15 p-2 text-slate-200 hover:border-cyan-300/50 disabled:opacity-35 cursor-pointer"
-              title={lang === 'el' ? 'Προηγούμενο βήμα' : 'Previous step'}
-              aria-label={lang === 'el' ? 'Προηγούμενο βήμα' : 'Previous step'}
-            >
-              <ChevronLeft className="size-4" />
-            </button>
-            <button
-              type="button"
-              onClick={togglePlayPause}
-              disabled={steps.length === 0}
-              className="rounded-lg border border-cyan-300/40 bg-cyan-400/15 p-2 text-cyan-100 hover:bg-cyan-400/25 disabled:opacity-35 cursor-pointer"
-              title={isFinished ? (lang === 'el' ? 'Από την αρχή' : 'Restart') : isPlaying ? (lang === 'el' ? 'Παύση' : 'Pause') : (lang === 'el' ? 'Συνέχεια' : 'Play')}
-              aria-label={isFinished ? (lang === 'el' ? 'Από την αρχή' : 'Restart') : isPlaying ? (lang === 'el' ? 'Παύση' : 'Pause') : (lang === 'el' ? 'Συνέχεια' : 'Play')}
-            >
-              {isPlaying ? <Pause className="size-4" /> : <Play className="size-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={goNext}
-              disabled={steps.length === 0 || (revealedCount >= steps.length && completedSteps.has(activeStepIndex))}
-              className="rounded-lg border border-white/15 p-2 text-slate-200 hover:border-cyan-300/50 disabled:opacity-35 cursor-pointer"
-              title={lang === 'el' ? 'Επόμενο βήμα' : 'Next step'}
-              aria-label={lang === 'el' ? 'Επόμενο βήμα' : 'Next step'}
-            >
-              <ChevronRight className="size-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setAutoAdvance((enabled) => !enabled)}
-              aria-pressed={autoAdvance}
-              className={`rounded-lg border p-2 transition-colors cursor-pointer ${autoAdvance ? 'border-amber-300/60 bg-amber-400/20 text-amber-200' : 'border-white/15 text-slate-400 hover:border-amber-300/40 hover:text-amber-200'}`}
-              title={autoAdvance ? (lang === 'el' ? 'Αυτόματη μετάβαση: ΕΝΕΡΓΗ' : 'Auto-advance: ON') : (lang === 'el' ? 'Αυτόματη μετάβαση: ΑΝΕΝΕΡΓΗ (περιμένει έγκριση)' : 'Auto-advance: OFF (waits for you)')}
-              aria-label={lang === 'el' ? 'Αυτόματη μετάβαση' : 'Auto-advance'}
-            >
-              <FastForward className="size-4" />
-            </button>
-            <button
-              type="button"
-              onClick={replayBoard}
-              disabled={steps.length === 0}
-              className="rounded-lg border border-white/15 p-2 text-slate-200 hover:border-amber-300/50 disabled:opacity-35 cursor-pointer"
-              title={lang === 'el' ? 'Επανάληψη' : 'Replay'}
-              aria-label={lang === 'el' ? 'Επανάληψη' : 'Replay'}
-            >
-              <RotateCcw className="size-4" />
-            </button>
-            <button
-              type="button"
-              onClick={revealAll}
-              disabled={steps.length === 0 || isFinished}
-              className="rounded-lg border border-white/15 p-2 text-emerald-200 hover:border-emerald-300/50 disabled:opacity-35 cursor-pointer"
-              title={lang === 'el' ? 'Εμφάνιση όλων' : 'Show all'}
-              aria-label={lang === 'el' ? 'Εμφάνιση όλων' : 'Show all'}
-            >
-              <ListChecks className="size-4" />
-            </button>
-          </div>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={handleNotUnderstood} disabled={isRefining || steps.length === 0} className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300/35 bg-rose-400/10 px-3.5 py-2 text-xs font-bold text-rose-100 hover:bg-rose-400/20 disabled:opacity-40 cursor-pointer"><HelpCircle className="size-3.5" />{lang === 'el' ? 'Δεν το κατάλαβα' : 'I did not understand'}</button>
+          <button type="button" onClick={advanceToNextStep} disabled={isRefining || steps.length === 0 || isFinished} className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/20 px-3.5 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer"><Check className="size-3.5" />{lang === 'el' ? 'Το κατάλαβα' : 'I understood'}</button>
         </div>
       </div>
     </section>
