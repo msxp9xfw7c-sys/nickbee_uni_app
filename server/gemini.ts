@@ -33,50 +33,15 @@ const MODE_KEY_NUMBERS: Record<StudyMode, number> = {
   quiz: 5,
   code: 6,
 };
-const VALID_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const;
-const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
-// Fastest model that answered reliably in testing (about 1.5s for a board).
-const FAST_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const VALID_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'] as const;
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GEMINI_KEYS_FILE = path.join(VAULT_DIR_PATH, 'gemini-keys.enc');
 
 function waitForRetry(attempt: number): Promise<void> {
-  const delayMs = Math.min(350 * 2 ** attempt, 1200) + Math.random() * 150;
+  const delayMs = Math.min(800 * 2 ** attempt, 2500) + Math.random() * 250;
   return new Promise((resolve) => setTimeout(resolve, delayMs));
-}
-
-const BOARD_REPAIR_PROMPT = 'Η προηγούμενη απάντηση δεν ήταν έγκυρο JSON. Επέστρεψε μόνο το έγκυρο JSON αντικείμενο με title και steps, χωρίς άλλο κείμενο.';
-
-export function normalizeBoardJsonText(text: string): string | null {
-  if (!text) return null;
-  const withoutFences = text.replace(/```(?:json|whiteboard)?/gi, '');
-  const start = withoutFences.indexOf('{');
-  const end = withoutFences.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(withoutFences.slice(start, end + 1)) as { steps?: unknown };
-    if (!Array.isArray(parsed.steps) || parsed.steps.length === 0) return null;
-    return JSON.stringify(parsed);
-  } catch {
-    return null;
-  }
-}
-
-export function boardRequestedFor(systemInstruction?: string): boolean {
-  return Boolean(systemInstruction?.includes('"board":"..."') && systemInstruction.includes('"speech":"...'));
-}
-
-function buildGenerationConfig(model: string, boardRequested: boolean, allowJsonMode: boolean, allowThinkingControl: boolean): Record<string, unknown> {
-  const config: Record<string, unknown> = {
-    temperature: boardRequested ? 0.4 : 0.7,
-    maxOutputTokens: boardRequested ? 4096 : 8192,
-  };
-  if (boardRequested && allowJsonMode) config.responseMimeType = 'application/json';
-  // Gemini 3 models think by default. A board only needs the final steps, so keep thinking short.
-  if (boardRequested && allowThinkingControl && /^gemini-3\.[5-9]/.test(model)) {
-    config.thinkingConfig = { thinkingLevel: 'low' };
-  }
-  return config;
 }
 
 function sanitizePlainTextMath(text: string): string {
@@ -230,9 +195,52 @@ function getGeminiKeyRecords(): GeminiKeyRecord[] {
   return [...records.values()];
 }
 
+function redactSecret(message: string, secret?: string): string {
+  let sanitized = message.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
+  if (secret && secret.length >= 6) {
+    sanitized = sanitized.split(secret).join('[REDACTED]');
+  }
+  return sanitized;
+}
+
+function validateBaseUrl(rawUrl?: string): string {
+  const candidate = rawUrl?.trim();
+  if (!candidate) return GEMINI_API_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error('Μη έγκυρο baseUrl για provider.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Το baseUrl πρέπει να χρησιμοποιεί HTTPS.');
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    hostname === 'localhost'
+    || hostname.endsWith('.localhost')
+    || hostname.endsWith('.local')
+    || hostname === '::1'
+    || hostname === '[::1]'
+    || hostname.startsWith('127.')
+    || hostname.startsWith('10.')
+    || hostname.startsWith('192.168.')
+    || hostname.startsWith('169.254.')
+    || /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname)
+    || hostname === '0.0.0.0'
+  ) {
+    throw new Error('Δεν επιτρέπεται εσωτερική ή local διεύθυνση ως baseUrl.');
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
 function saveGeminiKeys(keys: GeminiKeyRecord[]) {
   const cipher = new FernetCipher(fs.readFileSync(KEY_FILE_PATH, 'utf8'));
-  fs.writeFileSync(GEMINI_KEYS_FILE, cipher.encrypt(JSON.stringify(keys.filter((record) => !record.environmentOnly).map(({ environmentOnly, studyMode, fallback, ...record }) => record))), 'utf8');
+  fs.writeFileSync(
+    GEMINI_KEYS_FILE,
+    cipher.encrypt(JSON.stringify(keys.filter((record) => !record.environmentOnly).map(({ environmentOnly, studyMode, fallback, ...record }) => record))),
+    { encoding: 'utf8', mode: 0o600 },
+  );
 }
 
 function keyFingerprint(key: string): string {
@@ -269,8 +277,12 @@ export function revealGeminiKey(index: number) {
 export function addGeminiKey(key: string, options: { label?: string; provider?: string; baseUrl?: string; model?: string } = {}) {
   const normalized = key.trim();
   if (!normalized) throw new Error('Το Google API key είναι υποχρεωτικό.');
+  const safeBaseUrl = validateBaseUrl(options.baseUrl);
+  const safeModel = options.model?.trim() && VALID_GEMINI_MODELS.includes(options.model.trim() as typeof VALID_GEMINI_MODELS[number])
+    ? options.model.trim()
+    : DEFAULT_GEMINI_MODEL;
   const keys = getGeminiKeyRecords();
-  if (!keys.some((record) => record.key === normalized)) saveGeminiKeys([...keys, { key: normalized, label: options.label?.trim() || `API ${keys.length + 1}`, provider: options.provider?.trim() || 'Google Gemini', baseUrl: options.baseUrl?.trim() || GEMINI_API_URL, model: options.model?.trim() || DEFAULT_GEMINI_MODEL, createdAt: new Date().toISOString(), lastUsedAt: null }]);
+  if (!keys.some((record) => record.key === normalized)) saveGeminiKeys([...keys, { key: normalized, label: (options.label?.trim() || `API ${keys.length + 1}`).slice(0, 60), provider: (options.provider?.trim() || 'Google Gemini').slice(0, 60), baseUrl: safeBaseUrl, model: safeModel, createdAt: new Date().toISOString(), lastUsedAt: null }]);
   return getGeminiKeyInfo();
 }
 
@@ -311,7 +323,7 @@ export function getGeminiConfig() {
   const keys = records.map((record) => record.key);
   return {
     configured: keys.length > 0,
-    models: [DEFAULT_GEMINI_MODEL],
+    models: [DEFAULT_GEMINI_MODEL, 'gemini-3.6-flash'],
     model: DEFAULT_GEMINI_MODEL,
     keyCount: keys.length,
   };
@@ -379,26 +391,78 @@ const MODE_INSTRUCTIONS: Record<StudyMode, string> = {
   code: '\nΛΕΙΤΟΥΡΓΙΑ ΚΩΔΙΚΑ: Βοήθησε στην ανάπτυξη, διόρθωση και επεξήγηση κώδικα. Δώσε ελάχιστη εκτελέσιμη λύση, εξήγησε την προσέγγιση, βασικές αποφάσεις και οριακές περιπτώσεις, και μην ισχυρίζεσαι ότι εκτέλεσες κώδικα.',
 };
 
+// The local 4B model loses long prompts, so it gets a short and strict one.
+export const LOCAL_WHITEBOARD_INSTRUCTION = `Είσαι αυστηρός καθηγητής φροντιστηρίου. Φτιάχνεις πίνακα ΜΟΝΟ για το θέμα που ρωτά ο μαθητής, όπως το διδάσκει το σχολείο.
+Επέστρεψε ΜΟΝΟ έγκυρο JSON, χωρίς markdown, χωρίς άλλο κείμενο:
+{"title":"Τίτλος ίδιος με το θέμα","steps":[{"label":"έως 4 λέξεις","board":"έως 12 λέξεις","note":"έως 15 λέξεις"}]}
+
+Κανόνες:
+- Ακριβώς 4 βήματα.
+- Κάθε βήμα έχει μόνο label, board και note.
+- Μίλα ΜΟΝΟ για το ζητούμενο. Απαγορεύονται άλλο θέμα, γενικές συμβουλές, ερωτήσεις στον μαθητή, αστεία και εισαγωγές.
+- Αν δεν γνωρίζεις κάτι, γράψε: Δεν γνωρίζω.
+- Αν υπάρχει φωτογραφία ύλης, χρησιμοποίησε τους όρους και τη σειρά της.
+- Χωρίς **, ##, LaTeX ή backslashes. Μαθηματικά με Unicode: Δ, π, ², √, ·, →, =.
+- Απάντησε στα ελληνικά.`;
+
+const LEAN_WHITEBOARD_INSTRUCTION = `Είσαι ο Ai, ένας ζεστός και ακριβής καθηγητής στον διαδραστικό πίνακα του nickbee. Εξηγείς δύσκολα θέματα απλά και με απόλυτη επιστημονική ακρίβεια.
+Επέστρεψε ΜΟΝΟ ένα έγκυρο JSON αντικείμενο (χωρίς markdown fences, χωρίς αστεράκια **, χωρίς άλλο κείμενο, χωρίς HTML/SVG):
+{"title":"Ακριβής τίτλος θέματος","steps":[{"label":"Συγκεκριμένος τίτλος βήματος","board":"Σύντομες σημειώσεις/τύποι με Unicode (Δ, π, ², √, ·, ≠, ≤, ≥, ημ, συν, εφ, x₁, x₂, →, =, ≡). ΧΩΡΙΣ ** ή LaTeX/backslashes.","note":"Μια διαφορετική, απλή φιλική εξήγηση 1-2 προτάσεων (ΜΗΝ αντιγράφεις το board!).","highlights":[{"text":"λέξη-κλειδί","color":"amber"}],"visual":{"type":"none"}}]}
+
+Υποχρεωτική δομή διάλεξης (4–6 βήματα):
+- Κάθε βήμα να έχει ΔΙΚΟ ΤΟΥ συγκεκριμένο label ανάλογα με το θέμα (π.χ. "Τι είναι εξουδετέρωση", "Οξύ + Βάση", "Παράδειγμα HCl + NaOH", "Καρβοξυλική ομάδα", "Εστεροποίηση" — ΟΧΙ γενικά "Βήμα-Βήμα"!).
+- Το βήμα 1 εξηγεί ΠΑΝΤΑ την κεντρική ιδέα με απλά λόγια.
+- Το board και το note ΔΕΝ πρέπει ποτέ να επαναλαμβάνουν τα ίδια λόγια.
+- ΠΟΤΕ μην γράφεις **, *, ## ή σκέτους αριθμούς 1. μέσα στα πεδία.
+- Επιστημονική ακρίβεια: π.χ. η εξουδετέρωση (οξύ + βάση → άλας + νερό) είναι αντίδραση μεταφοράς πρωτονίων (H⁺ + OH⁻ → H₂O), ΟΧΙ οξειδοαναγωγική!
+
+Σχέδια visual.type:
+- "molecule": για οργανική χημεία/δομές! π.χ. αιθανικό οξύ:
+  {"type":"molecule","molecule":{"name":"Αιθανικό οξύ","formula":"CH₃COOH","atoms":[{"id":"r","element":"CH₃","x":18,"y":55},{"id":"c","element":"C","x":46,"y":55},{"id":"o1","element":"O","x":46,"y":22},{"id":"oh","element":"OH","x":76,"y":55}],"bonds":[{"from":"r","to":"c","order":1},{"from":"c","to":"o1","order":2},{"from":"c","to":"oh","order":1}]}}
+- "reaction": για αντιδράσεις!
+  {"type":"reaction","reaction":{"reactants":[{"formula":"HCl","name":"Οξύ"},{"formula":"NaOH","name":"Βάση"}],"products":[{"formula":"NaCl","name":"Άλας"},{"formula":"H₂O","name":"Νερό"}],"condition":"Διάλυμα","note":"H⁺ + OH⁻ → H₂O"}}
+- "triangle": ορθογώνιο τρίγωνο.
+- "bars": κλάσματα/ποσοστά.
+- "diagram": δεντράκι εννοιών (nodes & edges).
+- "none": όταν δεν χρειάζεται σχέδιο.
+
+Κουίζ ελέγχου (checkQuestion — βάλε 1–2 σε ενδιάμεσο/τελικό βήμα):
+{"question":"...","options":["...","...","..."],"correctIndex":0,"explanation":"Γιατί είναι σωστό","retryExplanation":"Απλούστερη εξήγηση αν γίνει λάθος","retryQuestion":{"question":"Μια άλλη, πιο απλή ερώτηση...","options":["...","..."],"correctIndex":0,"explanation":"..."}}
+
+Απάντησε στα ελληνικά, ζωντανά, καθαρά και χωρίς επαναλήψεις.`;
+
+// Small local models read a short prompt much faster. This keeps the rules that matter.
+const compactAcademicSystemInstruction = `Είσαι αυστηρός καθηγητής φροντιστηρίου για μαθητές λυκείου.
+Απάντησε ΜΟΝΟ στο ερώτημα του μαθητή. Μην αλλάξεις θέμα και μη γράψεις γενικές συμβουλές.
+Ξεκίνα με την απάντηση. Γράψε το πολύ 5 προτάσεις.
+Αν δεν γνωρίζεις, γράψε: Δεν γνωρίζω. Αν λείπει κρίσιμο δεδομένο, κάνε μία μόνο σύντομη ερώτηση.
+Μην επινοείς δεδομένα ή αριθμούς.
+Ελληνικά, Markdown, τύποι σε $...$. Χωρίς προλόγους και χωρίς εσωτερικούς συλλογισμούς.`;
+
 export function buildChatSystemInstruction({
   messages,
   systemInstruction,
   mode = 'general',
+  compact = false,
 }: {
   messages: ChatMessage[];
   systemInstruction?: string;
   mode?: StudyMode;
+  compact?: boolean;
 }): string {
   const safeMode: StudyMode = STUDY_MODES.includes(mode) ? mode : 'general';
   const containsImage = messages.some((message) => collectAttachments(message).length > 0);
   const interactiveBoardRequested = Boolean(
-    systemInstruction?.includes('"board":"..."') &&
-    systemInstruction.includes('"speech":"...'),
+    systemInstruction?.includes('"steps"') &&
+    systemInstruction.includes('"board"'),
   );
-  const modeInstruction = safeMode === 'whiteboard' || interactiveBoardRequested
-    ? MODE_INSTRUCTIONS.whiteboard
-    : MODE_INSTRUCTIONS[safeMode];
+  if (safeMode === 'whiteboard' || interactiveBoardRequested) {
+    return `${LEAN_WHITEBOARD_INSTRUCTION}${containsImage ? MODE_INSTRUCTIONS.vision : ''}`;
+  }
+  const modeInstruction = MODE_INSTRUCTIONS[safeMode];
   const topicInstruction = `${modeInstruction}${containsImage && safeMode !== 'vision' ? MODE_INSTRUCTIONS.vision : ''}`;
-  return `${academicSystemInstruction}${systemInstruction?.trim() ? `\n${systemInstruction.trim()}` : ''}${topicInstruction}`;
+  const baseInstruction = compact ? compactAcademicSystemInstruction : academicSystemInstruction;
+  return `${baseInstruction}${systemInstruction?.trim() ? `\n${systemInstruction.trim()}` : ''}${topicInstruction}`;
 }
 
 export async function executeChatTurn({ messages, systemInstruction, model = DEFAULT_GEMINI_MODEL, useSearchGrounding = false, apiIndex, apiKeyId, modelOverride, mode = 'general' }: {
@@ -450,23 +514,21 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
   };
   if (useSearchGrounding) requestBody.tools = [{ google_search: {} }];
 
-  const boardRequested = safeMode === 'whiteboard' || boardRequestedFor(systemInstruction);
-  const primaryModel = modelOverride || selectedModel || DEFAULT_GEMINI_MODEL;
-  // The board starts on the fast model, because the heavy models are slow and often at quota.
-  const modelOrder = [...new Set(boardRequested ? [FAST_GEMINI_MODEL, primaryModel] : [primaryModel, FAST_GEMINI_MODEL])];
-  let allowJsonMode = true;
-  let allowThinkingControl = true;
-  let boardRepairRequested = false;
-
   let lastError = 'Δεν ήταν δυνατή η σύνδεση με το Google Gemini API.';
   let retryAttempt = 0;
   let waitBeforeNextRequest = false;
+  let sawHighDemand = false;
   const failureKinds = new Set<'high-demand' | 'rate-limit' | 'network' | 'configuration' | 'api-error'>();
 
-  for (const requestModel of modelOrder) {
+  for (let modelPass = 0; modelPass < 2; modelPass += 1) {
+    if (modelPass === 1 && (modelOverride || !sawHighDemand)) break;
     for (const keyIndex of requestOrder) {
       const apiKey = records[keyIndex].key;
       const record = records[keyIndex];
+      const primaryModel = modelOverride || selectedModel || record.model || DEFAULT_GEMINI_MODEL;
+      const requestModel = modelPass === 1 && record.provider === 'Google Gemini'
+        ? FALLBACK_GEMINI_MODEL
+        : primaryModel;
       const poolId = quotaPoolId({ ...record, model: requestModel });
       const limitedUntil = rateLimitedUntil.get(poolId) || 0;
       const usage = getPoolUsage(poolId);
@@ -474,6 +536,7 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
         const reason = rateLimitReason.get(poolId) || 'RPM limit';
         lastError = `${record.label}: ${reason} μέχρι ${new Date(limitedUntil).toISOString()}.`;
         if (reason === 'High Demand') {
+          sawHighDemand = true;
           failureKinds.add('high-demand');
         } else if (reason === 'RPM limit' || reason === 'Daily Quota') {
           failureKinds.add('rate-limit');
@@ -497,18 +560,23 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       }
       registerPoolRequest(poolId);
     const endpoint = record.provider === 'Google Gemini'
-      ? `${GEMINI_API_URL}/${encodeURIComponent(requestModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
-      : `${record.baseUrl.replace(/\/$/, '')}/chat/completions`;
+      ? `${GEMINI_API_URL}/${encodeURIComponent(requestModel)}:generateContent`
+      : `${validateBaseUrl(record.baseUrl).replace(/\/$/, '')}/chat/completions`;
     const body = record.provider === 'Google Gemini'
-      ? { ...requestBody, generationConfig: buildGenerationConfig(requestModel, boardRequested, allowJsonMode, allowThinkingControl) }
-      : { model: record.model || requestModel, messages: [{ role: 'system', content: fullSystemInstruction }, ...messages.map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', content: message.text }))], temperature: 0.2 };
+      ? requestBody
+      : { model: requestModel, messages: [{ role: 'system', content: fullSystemInstruction }, ...messages.map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', content: message.text }))], temperature: 0.2 };
     let response: Response;
     const providerController = new AbortController();
-    const providerTimeout = setTimeout(() => providerController.abort(), 40_000);
+    const providerTimeout = setTimeout(() => providerController.abort(), 45_000);
     try {
       response = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(record.provider === 'Google Gemini' ? {} : { Authorization: `Bearer ${apiKey}` }) },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(record.provider === 'Google Gemini'
+            ? { 'x-goog-api-key': apiKey }
+            : { Authorization: `Bearer ${apiKey}` }),
+        },
         body: JSON.stringify(body),
         signal: providerController.signal,
       });
@@ -535,16 +603,18 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       data = {};
     }
     if (!response.ok) {
-      lastError = data.error?.message || `Το Google Gemini API επέστρεψε HTTP ${response.status}.`;
+      lastError = redactSecret(data.error?.message || `Το Google Gemini API επέστρεψε HTTP ${response.status}.`, apiKey);
       const errorCode = data.error?.status || data.error?.code;
       const isHighDemand = response.status === 503 || /high demand/i.test(lastError);
       if (isHighDemand) {
+        sawHighDemand = true;
         failureKinds.add('high-demand');
         if (response.status === 429 || errorCode === 'RESOURCE_EXHAUSTED') failureKinds.add('rate-limit');
         const retryAfter = Number(response.headers.get('retry-after'));
         const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 5_000;
         rateLimitedUntil.set(poolId, Date.now() + cooldownMs);
         rateLimitReason.set(poolId, 'High Demand');
+        waitBeforeNextRequest = false;
         continue;
       }
       if (response.status === 429 || errorCode === 'RESOURCE_EXHAUSTED') {
@@ -553,17 +623,12 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
         rateLimitedUntil.set(poolId, Date.now() + cooldownMs);
         rateLimitReason.set(poolId, /quota|resource exhausted/i.test(lastError) ? 'Daily Quota' : 'RPM limit');
         failureKinds.add('rate-limit');
-        continue;
-      }
-      if (response.status === 400 && boardRequested && (allowJsonMode || allowThinkingControl) && /mime|json|thinking|generation/i.test(lastError)) {
-        // The model rejected the JSON or thinking setting. Drop it and try the same key again.
-        allowJsonMode = false;
-        allowThinkingControl = false;
+        waitBeforeNextRequest = true;
         continue;
       }
       if (response.status === 408 || response.status >= 500) {
         const retryAfter = Number(response.headers.get('retry-after'));
-        const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 5_000;
+        const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 10_000;
         rateLimitedUntil.set(poolId, Date.now() + cooldownMs);
         rateLimitReason.set(poolId, 'Service Busy');
         failureKinds.add('network');
@@ -584,33 +649,16 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       failureKinds.add('api-error');
       throw new Error(`Σφάλμα κλήσης ή ρυθμίσεων Gemini: ${lastError}`);
     }
-    const candidate = data.candidates?.[0];
-    const rawText = sanitizePlainTextMath(record.provider === 'Google Gemini'
-      ? candidate?.content?.parts?.map((part) => part.text || '').join('') || ''
-      : (data as any).choices?.[0]?.message?.content || '');
-    const boardText = boardRequested ? normalizeBoardJsonText(rawText) : null;
-    if (boardRequested && !boardText && !boardRepairRequested) {
-      // The model answered with Markdown or broken JSON. Ask once for the plain JSON again.
-      boardRepairRequested = true;
-      allowJsonMode = true;
-      allowThinkingControl = false;
-      contents.length = 0;
-      contents.push(...normalizeMessages([...messages]));
-      if (rawText) contents.push({ role: 'model', parts: [{ text: rawText.slice(0, 4000) }] });
-      contents.push({ role: 'user', parts: [{ text: BOARD_REPAIR_PROMPT }] });
-      lastError = 'Η απάντηση του πίνακα δεν ήταν έγκυρο JSON. Έγινε νέα προσπάθεια.';
-      failureKinds.add('api-error');
-      continue;
-    }
     records[keyIndex].lastUsedAt = new Date().toISOString();
     if (!apiKeyId) activeApiIndex = keyIndex;
     saveGeminiKeys(records);
+    const candidate = data.candidates?.[0];
     const groundingSources = (candidate?.groundingMetadata?.groundingChunks || [])
       .map((chunk) => chunk.web)
       .filter((source): source is { title?: string; uri?: string } => Boolean(source?.uri))
       .map((source) => ({ title: source.title || source.uri || 'Google source', url: source.uri || '' }));
     return {
-      text: boardText ?? rawText,
+      text: sanitizePlainTextMath(record.provider === 'Google Gemini' ? candidate?.content?.parts?.map((part) => part.text || '').join('') || '' : (data as any).choices?.[0]?.message?.content || ''),
       modelUsed: requestModel,
       apiKeyFingerprint: keyFingerprint(apiKey),
       apiIndex: keyIndex,
@@ -627,5 +675,5 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
   if (failureKinds.has('configuration')) causes.push('Έλεγξε την εγκυρότητα και τα δικαιώματα των API keys (401/403).');
   if (failureKinds.has('api-error')) causes.push('Παρουσιάστηκε σφάλμα κλήσης ή ρυθμίσεων API.');
   if (causes.length === 0) causes.push('Δεν υπάρχει διαθέσιμο key αυτή τη στιγμή.');
-  throw new Error(`${causes.join(' ')} Τελευταία λεπτομέρεια: ${lastError}`);
+  throw new Error(`${causes.join(' ')} Τελευταία λεπτομέρεια: ${redactSecret(lastError)}`);
 }

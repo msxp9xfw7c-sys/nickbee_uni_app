@@ -6,8 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
-
-# Local secrets and encrypted data. Never commit these.
 secret.key
 vault/
 *.enc
+*.bak

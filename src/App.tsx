@@ -9,6 +9,7 @@ import { ChatArea } from './components/ChatArea';
 import { InputBar } from './components/InputBar';
 import { ThemeModal } from './components/ThemeModal';
 import { UniversityHubModal } from './components/UniversityHubModal';
+import { VaultModal } from './components/VaultModal';
 import nickbeeLogo from './assets/images/nickbee_logo_1787475390904.jpg';
 import {
   ChatMessage,
@@ -19,7 +20,7 @@ import {
   StudyMode,
 } from './types';
 import { APP_THEMES, AVAILABLE_MODELS, DEFAULT_THEME_SETTINGS } from './lib/themes';
-import { AlertCircle, Check, Laptop, Smartphone } from 'lucide-react';
+import { AlertCircle, Check, Laptop, Smartphone, Trash2 } from 'lucide-react';
 import { recordResponseTime } from './utils/responseTimeEstimator';
 
 interface ConversationTab {
@@ -27,6 +28,8 @@ interface ConversationTab {
   title: string;
   messages: ChatMessage[];
   apiKeyId: string | null;
+  modelId: string;
+  studyMode: StudyMode;
   requestStartedAt: number | null;
 }
 
@@ -39,47 +42,32 @@ interface ChatResponse {
 }
 
 const INTERACTIVE_WHITEBOARD_INSTRUCTION = `
-Για κάθε θέμα, δημιούργησε 4–6 διδακτικά βήματα και επέστρεψε μόνο ένα έγκυρο JSON αντικείμενο στο root, χωρίς array στο root, χωρίς Markdown fences ή άλλο κείμενο. Η μορφή είναι {"title":"Τίτλος","steps":[{"board":"...","speech":"..."}, ...]}. Κάθε βήμα έχει υποχρεωτικά τα πεδία board και speech, και μπορεί να έχει zone, highlights, visual, checkQuestion, note, emphasis και simplifications.
-
-- Το board προορίζεται αποκλειστικά για ορατές σημειώσεις: σύντομες επικεφαλίδες, λέξεις-κλειδιά, δεδομένα, τύπους και μικρά βήματα λύσης. Ποτέ αφηγηματικές προτάσεις ή εξηγήσεις σε παραγράφους.
-- Το speech είναι η φυσική προφορική διδασκαλία του καθηγητή και δεν πρέπει να αντιγράφεται στο board ή στο note.
-- Γράφε μαθηματικά στο board μόνο με Unicode σύμβολα (Δ, π, ², √, ·, ≠, ≤, ≥, ημ, συν, εφ), ποτέ με LaTeX ή backslashes.
-- Το note είναι προαιρετικό, σύντομο και μη επαναλαμβανόμενο. Μην το χρησιμοποιείς για αφήγηση.
-- Χρησιμοποίησε zone: header|left-visual|right-math|bottom-summary. Για κατάλληλα θέματα συμπλήρωσε visual ως triangle, bars ή diagram, με έγκυρα δεδομένα.
-- Χρησιμοποίησε highlights με χρώματα emerald|sky|amber|rose και κράτησε τα χρώματα συνεπή με το αντίστοιχο οπτικό στοιχείο.
-- Πρόσθεσε το πολύ ένα σύντομο checkQuestion με 2–6 επιλογές, σωστό correctIndex και σύντομη εξήγηση.
-
-Μην επινοείς δεδομένα. Χρησιμοποίησε καθιερωμένη ελληνική ορολογία.
-ΑΠΑΓΟΡΕΥΣΗ ΕΠΙΝΟΗΣΗΣ: Αν η εκφώνηση περιέχει μόνο γενικούς συντελεστές α,β,γ ή γράμματα και δεν δίνονται αριθμητικές τιμές, μην εμφανίζεις συγκεκριμένες ρίζες, αριθμητικά παραδείγματα αποτελεσμάτων ή ψευδή δεδομένα. Κράτησε τις ρίζες συμβολικές με x₁ και x₂. Αν δίνονται συγκεκριμένοι αριθμοί, χρησιμοποίησε μόνο αυτούς και έλεγξε αντικατάσταση και διακρίνουσα.`;
-
-// The server stops a job after 90s. This is a little longer, so the server message wins.
-const CHAT_JOB_TIMEOUT_MS = 120_000;
-const CHAT_FETCH_TIMEOUT_MS = 15_000;
+Φτιάξε 4–6 βήματα διάλεξης και επέστρεψε ΜΟΝΟ ένα έγκυρο JSON αντικείμενο (χωρίς markdown fences ή άλλο κείμενο):
+{"title":"Τίτλος","steps":[{"label":"Κεντρική Ιδέα","board":"...","note":"...","highlights":[{"text":"...","color":"amber"}],"visual":{"type":"none"},"checkQuestion":{"question":"...","options":["...","..."],"correctIndex":0,"explanation":"...","retryExplanation":"...","retryQuestion":{"question":"...","options":["...","..."],"correctIndex":0,"explanation":"..."}}}]}
+- Σειρά: 1. Κεντρική Ιδέα, 2. Δομή / Τύπος (με visual), 3-4. Βήμα-Βήμα / Αντίδραση, 5. Παράδειγμα / Σύνοψη.
+- board: σύντομες σημειώσεις/τύποι με Unicode (Δ, π, ², √, ·, ≠, ≤, ≥, ημ, συν, εφ, x₁, x₂, →, =, ≡), χωρίς LaTeX/backslashes.
+- visual.type: none | molecule (atoms με id, element, x, y & bonds με from, to, order 1|2|3) | reaction (reactants, products, condition, note) | triangle | bars | diagram.
+- Βάλε 1-2 σύντομα checkQuestion (με retryQuestion/retryExplanation αν ο μαθητής κάνει λάθος).
+- Μην επινοείς δεδομένα. Χρησιμοποίησε απλή ελληνική εξήγηση.`;
 
 async function requestChat(payload: Record<string, unknown>): Promise<ChatResponse> {
   const createResponse = await fetch('/api/chat/jobs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(CHAT_FETCH_TIMEOUT_MS),
   });
   const created = await createResponse.json() as { jobId?: string; error?: string };
   if (!createResponse.ok || !created.jobId) {
     throw new Error(created.error || 'Chat request failed');
   }
 
-  const deadline = Date.now() + CHAT_JOB_TIMEOUT_MS;
-  while (Date.now() < deadline) {
+  const pollingStartedAt = Date.now();
+  while (true) {
     await new Promise((resolve) => window.setTimeout(resolve, 1500));
-    let response: Response;
-    try {
-      response = await fetch(`/api/chat/jobs/${encodeURIComponent(created.jobId)}`, {
-        signal: AbortSignal.timeout(CHAT_FETCH_TIMEOUT_MS),
-      });
-    } catch {
-      // One slow poll must not end the request. Try again on the next tick.
-      continue;
+    if (Date.now() - pollingStartedAt > 130_000) {
+      throw new Error('Η AI ανάλυση έληξε χωρίς απόκριση. Δοκίμασε ξανά ή έλεγξε το Ollama.');
     }
+    const response = await fetch(`/api/chat/jobs/${encodeURIComponent(created.jobId)}`);
     const job = await response.json() as {
       status?: 'pending' | 'completed' | 'failed';
       result?: ChatResponse;
@@ -90,17 +78,74 @@ async function requestChat(payload: Record<string, unknown>): Promise<ChatRespon
     if (job.status === 'completed' && job.result) return { ...job.result, durationMs: job.durationMs };
     if (job.status === 'failed') throw new Error(job.error || 'Chat request failed');
   }
-  throw new Error('Η AI ανάλυση έληξε χωρίς απόκριση. Δοκίμασε ξανά ή άλλαξε API key.');
 }
 
 export default function App() {
-  const [layoutMode, setLayoutMode] = useState<'mobile' | 'desktop' | null>(() => {
+  const defaultModelId = (() => {
+    const saved = localStorage.getItem('nickbee_model');
+    return AVAILABLE_MODELS.some((model) => model.id === saved) ? saved! : 'gemini-3.5-flash-lite';
+  })();
+  const defaultStudyMode: StudyMode = (() => {
+    const saved = localStorage.getItem('nickbee-study-mode');
+    if (saved === 'exercise') return 'math_physics';
+    if (saved === 'coding') return 'code';
+    return ['general', 'math_physics', 'whiteboard', 'vision', 'quiz', 'code'].includes(saved || '')
+      ? saved as StudyMode
+      : 'general';
+  })();
+  const [layoutMode, setLayoutMode] = useState<'mobile' | 'desktop'>(() => {
     const saved = sessionStorage.getItem('nickbee-layout-mode');
-    return saved === 'mobile' || saved === 'desktop' ? saved : null;
+    return saved === 'mobile' ? 'mobile' : 'desktop';
   });
   const [status, setStatus] = useState<SystemStatus | null>(null);
-  const [conversationTabs, setConversationTabs] = useState<ConversationTab[]>([{ id: 'chat-1', title: 'Νέα συνομιλία', messages: [], apiKeyId: null, requestStartedAt: null }]);
-  const [activeTabId, setActiveTabId] = useState('chat-1');
+  const [conversationTabs, setConversationTabs] = useState<ConversationTab[]>(() => {
+    try {
+      const saved = localStorage.getItem('nickbee-conversation-tabs');
+      if (saved) {
+        const parsed = JSON.parse(saved) as ConversationTab[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((tab) => ({
+            ...tab,
+            modelId: AVAILABLE_MODELS.some((model) => model.id === tab.modelId) ? tab.modelId : defaultModelId,
+            studyMode: ['general', 'math_physics', 'whiteboard', 'vision', 'quiz', 'code'].includes(tab.studyMode)
+              ? tab.studyMode
+              : defaultStudyMode,
+            requestStartedAt: null,
+            messages: (tab.messages || []).map((message) => ({
+              ...message,
+              ...(message.attachment
+                ? {
+                    attachment: {
+                      name: message.attachment.name,
+                      mimeType: message.attachment.mimeType,
+                      sizeBytes: message.attachment.sizeBytes,
+                      dataBase64: '',
+                    },
+                  }
+                : {}),
+              ...(message.attachments
+                ? {
+                    attachments: message.attachments.map((attachment) => ({
+                      name: attachment.name,
+                      mimeType: attachment.mimeType,
+                      sizeBytes: attachment.sizeBytes,
+                      dataBase64: '',
+                    })),
+                  }
+                : {}),
+            })),
+          }));
+        }
+      }
+    } catch {
+      // Fall back to a fresh conversation.
+    }
+    return [{ id: 'chat-1', title: 'Νέα συνομιλία', messages: [], apiKeyId: null, modelId: defaultModelId, studyMode: defaultStudyMode, requestStartedAt: null }];
+  });
+  const [activeTabId, setActiveTabId] = useState(() => {
+    const saved = localStorage.getItem('nickbee-active-tab');
+    return saved || 'chat-1';
+  });
   const [editText, setEditText] = useState<string | null>(null);
   const [editMessageId, setEditMessageId] = useState<string | null>(null);
   const [chatScale, setChatScale] = useState(() => {
@@ -113,20 +158,10 @@ export default function App() {
   const [useSearchGrounding, setUseSearchGrounding] = useState(false);
   const [lang, setLang] = useState<'el' | 'en'>('el');
   const [interactiveBoardEnabled, setInteractiveBoardEnabled] = useState(() => localStorage.getItem('nickbee-interactive-board') === 'true');
-  const [studyMode, setStudyMode] = useState<StudyMode>(() => {
-    const saved = localStorage.getItem('nickbee-study-mode');
-    if (saved === 'exercise') return 'math_physics';
-    if (saved === 'coding') return 'code';
-    return ['general', 'math_physics', 'whiteboard', 'vision', 'quiz', 'code'].includes(saved || '')
-      ? saved as StudyMode
-      : 'general';
-  });
+  const [studyMode, setStudyMode] = useState<StudyMode>(defaultStudyMode);
 
   // Selected AI model
-  const [selectedModel, setSelectedModel] = useState<string>(() => {
-    const saved = localStorage.getItem('nickbee_model');
-    return AVAILABLE_MODELS.some((model) => model.id === saved) ? saved! : 'gemini-3.6-flash';
-  });
+  const [selectedModel, setSelectedModel] = useState<string>(defaultModelId);
 
   // Themes and visual settings
   const [themeSettings, setThemeSettings] = useState<ThemeSettings>(() => {
@@ -141,6 +176,7 @@ export default function App() {
   // Modals
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [universityHubOpen, setUniversityHubOpen] = useState(false);
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [chemistryWorkspaceOpen, setChemistryWorkspaceOpen] = useState(false);
   const [chemistryWorkspaceRequest, setChemistryWorkspaceRequest] = useState(0);
   const [notification, setNotification] = useState<{
@@ -156,6 +192,52 @@ export default function App() {
   const activeApiKeyId = activeTab.apiKeyId;
   const isMobileLayout = layoutMode === 'mobile';
 
+  useEffect(() => {
+    try {
+      const persistedTabs = conversationTabs.map((tab) => ({
+        ...tab,
+        requestStartedAt: null,
+        messages: tab.messages.map((message) => ({
+          ...message,
+          ...(message.attachment
+            ? {
+                attachment: {
+                  name: message.attachment.name,
+                  mimeType: message.attachment.mimeType,
+                  sizeBytes: message.attachment.sizeBytes,
+                },
+              }
+            : {}),
+          ...(message.attachments
+            ? {
+                attachments: message.attachments.map((attachment) => ({
+                  name: attachment.name,
+                  mimeType: attachment.mimeType,
+                  sizeBytes: attachment.sizeBytes,
+                })),
+              }
+            : {}),
+        })),
+      }));
+      localStorage.setItem('nickbee-conversation-tabs', JSON.stringify(persistedTabs));
+    } catch {
+      localStorage.removeItem('nickbee-conversation-tabs');
+    }
+  }, [conversationTabs]);
+
+  useEffect(() => {
+    const validActiveId = conversationTabs.some((tab) => tab.id === activeTabId)
+      ? activeTabId
+      : conversationTabs[0].id;
+    if (validActiveId !== activeTabId) setActiveTabId(validActiveId);
+    localStorage.setItem('nickbee-active-tab', validActiveId);
+  }, [activeTabId, conversationTabs]);
+
+  useEffect(() => {
+    setSelectedModel(activeTab.modelId);
+    setStudyMode(activeTab.studyMode);
+  }, [activeTab.id, activeTab.modelId, activeTab.studyMode]);
+
   const selectLayoutMode = (mode: 'mobile' | 'desktop') => {
     sessionStorage.setItem('nickbee-layout-mode', mode);
     setLayoutMode(mode);
@@ -167,7 +249,15 @@ export default function App() {
 
   const createConversationTab = () => {
     const id = `chat-${Date.now()}`;
-    setConversationTabs((tabs) => [...tabs, { id, title: 'Νέα συνομιλία', messages: [], apiKeyId: tabs[0]?.apiKeyId ?? null, requestStartedAt: null }]);
+    setConversationTabs((tabs) => [...tabs, {
+      id,
+      title: 'Νέα συνομιλία',
+      messages: [],
+      apiKeyId: tabs.find((tab) => tab.id === activeTabId)?.apiKeyId ?? null,
+      modelId: selectedModel,
+      studyMode,
+      requestStartedAt: null,
+    }]);
     setActiveTabId(id);
   };
 
@@ -189,6 +279,7 @@ export default function App() {
   const handleSelectModel = (modelId: string) => {
     setSelectedModel(modelId);
     localStorage.setItem('nickbee_model', modelId);
+    updateConversationTab(activeTabId, (tab) => ({ ...tab, modelId }));
     showToast(
       lang === 'el' ? `Μοντέλο: ${modelId} ενεργοποιήθηκε` : `Model: ${modelId} activated`,
       'info'
@@ -231,7 +322,7 @@ export default function App() {
           fileCount: 0,
           files: [],
         },
-        model: selectedModel || 'gemini-3.6-flash',
+        model: selectedModel || 'gemini-3.5-flash-lite',
       }
     );
   };
@@ -265,11 +356,13 @@ export default function App() {
     const requestTab = conversationTabs.find((tab) => tab.id === requestTabId) || activeTab;
     const requestMessages = requestTab.messages;
     const requestApiKeyId = requestTab.apiKeyId;
+    const requestModel = requestTab.modelId || selectedModel;
+    const requestStudyMode = requestTab.studyMode || studyMode;
     const timestampStr = new Date().toLocaleTimeString();
     const internalPayload = text;
     const visibleText = displayTextOverride?.trim() || text;
     const useInteractiveBoard = mode === 'whiteboard' || (
-      !displayTextOverride && (interactiveBoardEnabled || studyMode === 'whiteboard')
+      !displayTextOverride && (interactiveBoardEnabled || requestStudyMode === 'whiteboard')
     );
     const requestMode: StudyMode | 'interactive_board' = useInteractiveBoard
       ? 'interactive_board'
@@ -289,7 +382,7 @@ export default function App() {
       role: 'user',
       text: visibleText,
       requestMode,
-      requestModel: selectedModel,
+      requestModel,
       ...(displayTextOverride ? { internalPrompt: internalPayload } : {}),
       attachment: primaryAttachment,
       attachments: attachmentsArray.length > 0 ? attachmentsArray : undefined,
@@ -316,14 +409,14 @@ export default function App() {
       const data = await requestChat({
         messages: payloadMessages,
         useSearchGrounding,
-        model: selectedModel,
+        model: requestModel,
         apiKeyId: requestApiKeyId,
-        mode: useInteractiveBoard || displayTextOverride ? 'general' : mode,
+        mode: useInteractiveBoard ? 'whiteboard' : (displayTextOverride ? 'general' : mode),
         ...(useInteractiveBoard ? { systemInstruction: INTERACTIVE_WHITEBOARD_INSTRUCTION } : {}),
       });
 
       const responseDurationMs = Date.now() - requestStartedAt;
-      recordResponseTime(selectedModel, requestMode, internalPayload, attachmentsArray.length, responseDurationMs);
+      recordResponseTime(requestModel, requestMode, internalPayload, attachmentsArray.length, responseDurationMs);
       const aiMessage: ChatMessage = {
         id: Math.random().toString(),
         role: 'model',
@@ -363,13 +456,15 @@ export default function App() {
     if (!targetMessageId || !text.trim()) return;
     const requestTabId = activeTabId;
     const tab = conversationTabs.find((item) => item.id === requestTabId) || activeTab;
+    const requestModel = tab.modelId || selectedModel;
+    const requestStudyMode = tab.studyMode || studyMode;
     const messageIndex = tab.messages.findIndex((message) => message.id === targetMessageId && message.role === 'user');
     if (messageIndex < 0) return;
     const useInteractiveBoard = !tab.messages[messageIndex].internalPrompt && (
       interactiveBoardEnabled || studyMode === 'whiteboard'
     );
-    const requestMode: StudyMode | 'interactive_board' = useInteractiveBoard ? 'interactive_board' : studyMode;
-    const updatedUser = { ...tab.messages[messageIndex], text: text.trim(), internalPrompt: undefined, requestMode, requestModel: selectedModel, timestamp: new Date().toLocaleTimeString() };
+    const requestMode: StudyMode | 'interactive_board' = useInteractiveBoard ? 'interactive_board' : requestStudyMode;
+    const updatedUser = { ...tab.messages[messageIndex], text: text.trim(), internalPrompt: undefined, requestMode, requestModel, timestamp: new Date().toLocaleTimeString() };
     const historyWithoutOldAnswer = tab.messages.slice(0, messageIndex).concat(updatedUser);
     updateConversationTab(requestTabId, (current) => ({ ...current, messages: historyWithoutOldAnswer }));
     setEditText(null);
@@ -381,9 +476,9 @@ export default function App() {
       const data = await requestChat({
         messages: historyWithoutOldAnswer.map(({ role, text: messageText, attachment, attachments, internalPrompt }) => ({ role, text: internalPrompt || messageText, attachment, attachments })),
         useSearchGrounding,
-        model: selectedModel,
+        model: requestModel,
         apiKeyId: tab.apiKeyId,
-        mode: useInteractiveBoard ? 'general' : studyMode,
+        mode: useInteractiveBoard ? 'whiteboard' : requestStudyMode,
         ...(useInteractiveBoard ? { systemInstruction: INTERACTIVE_WHITEBOARD_INSTRUCTION } : {}),
       });
       const responseDurationMs = Date.now() - requestStartedAt;
@@ -400,6 +495,86 @@ export default function App() {
 
   const selectApiForConversation = (tabId: string, apiKeyId: string) => {
     updateConversationTab(tabId, (tab) => ({ ...tab, apiKeyId }));
+  };
+
+  // Run an in-place whiteboard follow-up without leaving or replacing the current board.
+  const handleBoardFollowup = async (prompt: string): Promise<string> => {
+    const requestModel = activeTab.modelId || selectedModel;
+    const data = await requestChat({
+      messages: [{ role: 'user', text: prompt }],
+      useSearchGrounding: false,
+      model: requestModel,
+      apiKeyId: activeTab.apiKeyId,
+      mode: 'whiteboard',
+      systemInstruction: INTERACTIVE_WHITEBOARD_INSTRUCTION,
+    });
+    return data.text || '';
+  };
+
+  const handleClearActiveTabHistory = () => {
+    if (messages.length === 0) return;
+    const confirmed = window.confirm(
+      lang === 'el'
+        ? `Να διαγραφεί το ιστορικό της καρτέλας «${activeTab.title}»;`
+        : `Clear history for tab "${activeTab.title}"?`
+    );
+    if (!confirmed) return;
+    updateConversationTab(activeTabId, (tab) => ({ ...tab, title: 'Νέα συνομιλία', messages: [], requestStartedAt: null }));
+    showToast(lang === 'el' ? 'Η συνομιλία καθαρίστηκε.' : 'Conversation cleared.', 'info');
+  };
+
+  const handleClearAllLocalHistory = () => {
+    const freshTab: ConversationTab = {
+      id: `chat-${Date.now()}`,
+      title: 'Νέα συνομιλία',
+      messages: [],
+      apiKeyId: null,
+      modelId: selectedModel,
+      studyMode,
+      requestStartedAt: null,
+    };
+    setConversationTabs([freshTab]);
+    setActiveTabId(freshTab.id);
+    localStorage.removeItem('nickbee-conversation-tabs');
+    localStorage.removeItem('nickbee-active-tab');
+    showToast(lang === 'el' ? 'Όλες οι ενεργές συνομιλίες διαγράφηκαν.' : 'All active chats cleared.', 'success');
+  };
+
+  const handleLoadSessionToChat = (loadedMessages: Array<{ role?: string; text?: string; timestamp?: string }>, sessionTitle?: string) => {
+    const normalizedMessages: ChatMessage[] = loadedMessages
+      .filter((message) => message && typeof message.text === 'string' && message.text.trim())
+      .map((message, index) => {
+        const rawRole = (message.role || '').toLowerCase();
+        const role: ChatMessage['role'] = rawRole === 'model' || rawRole === 'assistant' || rawRole === 'ai'
+          ? 'model'
+          : 'user';
+        return {
+          id: `vault-${Date.now()}-${index}`,
+          role,
+          text: message.text || '',
+          timestamp: message.timestamp || new Date().toLocaleTimeString(),
+        };
+      });
+
+    if (normalizedMessages.length === 0) return;
+
+    const title = (sessionTitle || 'Συνομιλία Vault').slice(0, 40);
+    if (activeTab.messages.length === 0) {
+      updateConversationTab(activeTabId, (tab) => ({ ...tab, title, messages: normalizedMessages }));
+    } else {
+      const id = `chat-${Date.now()}`;
+      setConversationTabs((tabs) => [...tabs, {
+        id,
+        title,
+        messages: normalizedMessages,
+        apiKeyId: activeTab.apiKeyId,
+        modelId: selectedModel,
+        studyMode,
+        requestStartedAt: null,
+      }]);
+      setActiveTabId(id);
+    }
+    showToast(lang === 'el' ? `Φορτώθηκε: ${title}` : `Loaded: ${title}`, 'success');
   };
 
   const handleSaveAndEncrypt = async (): Promise<string | undefined> => {
@@ -530,6 +705,7 @@ export default function App() {
         setActiveView={setActiveView}
         onOpenThemeModal={() => setThemeModalOpen(true)}
         onOpenUniversityHub={() => setUniversityHubOpen(true)}
+        onOpenVault={() => setVaultModalOpen(true)}
         layoutMode={layoutMode}
         onLayoutModeChange={selectLayoutMode}
         selectedModel={selectedModel}
@@ -556,9 +732,22 @@ export default function App() {
                 </div>
               ))}
               <button onClick={createConversationTab} className="rounded-lg border border-amber-500/40 px-2 py-1 text-xs text-amber-300 hover:bg-amber-500/15" title="Νέα παράλληλη συνομιλία">+</button>
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearActiveTabHistory}
+                  className="ml-auto flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/30 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-950/40 cursor-pointer"
+                  title={lang === 'el' ? 'Καθαρισμός ενεργής συνομιλίας' : 'Clear current conversation'}
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span className="hidden sm:inline">{lang === 'el' ? 'Καθαρισμός' : 'Clear'}</span>
+                </button>
+              )}
             </div>
             {/* Chat message stream */}
             <ChatArea
+              key={activeTabId}
+              tabId={activeTabId}
               messages={messages}
               isGenerating={generatingTabs.has(activeTabId)}
               lang={lang}
@@ -574,6 +763,7 @@ export default function App() {
               chemistryWorkspaceRequest={chemistryWorkspaceRequest}
               layoutMode={layoutMode}
               onSendMessage={handleSendMessage}
+              onBoardFollowup={handleBoardFollowup}
               studyMode={studyMode}
               onQuickCommand={(cmd) => {
                 if (cmd === 'upload') {
@@ -600,6 +790,7 @@ export default function App() {
                   onStudyModeChange={(mode) => {
                     setStudyMode(mode);
                     localStorage.setItem('nickbee-study-mode', mode);
+                    updateConversationTab(activeTabId, (tab) => ({ ...tab, studyMode: mode }));
                   }}
                   lang={lang}
                   currentTheme={currentTheme}
@@ -627,6 +818,16 @@ export default function App() {
         onOpenChemistry={() => { setChemistryWorkspaceOpen(true); setChemistryWorkspaceRequest((request) => request + 1); }}
       />
 
+
+      {/* Vault, Encrypted History & API Keys Modal */}
+      <VaultModal
+        isOpen={vaultModalOpen}
+        onClose={() => setVaultModalOpen(false)}
+        onLoadSessionToChat={handleLoadSessionToChat}
+        onClearLocalHistory={handleClearAllLocalHistory}
+        onDataChanged={fetchStatus}
+        lang={lang}
+      />
 
       {/* Theme & Shades Customizer Modal */}
       <ThemeModal

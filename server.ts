@@ -5,6 +5,7 @@ import fs from 'fs';
 import dns from 'dns';
 import crypto from 'crypto';
 import { rateLimit } from 'express-rate-limit';
+import helmet from 'helmet';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { createServer as createViteServer } from 'vite';
 import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH, ensureKeyAndVault } from './server/fernet';
@@ -13,6 +14,8 @@ import { executeOllamaTurn } from './server/ollama';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '127.0.0.1';
+const PROTECTED_VAULT_FILES = new Set(['gemini-keys.enc']);
 const dailyGoogleLimit = Number(process.env.GOOGLE_DAILY_LIMIT || 60);
 let googleRequestsToday = 0;
 let usageResetAt = getNextLocalDay();
@@ -27,9 +30,9 @@ type ChatJob = {
 const chatJobs = new Map<string, ChatJob>();
 const CHAT_JOB_TTL_MS = 30 * 60 * 1000;
 const MAX_ACTIVE_CHAT_JOBS = 3;
-// A job must never stay pending forever. The client shows this clear message.
-const CHAT_JOB_DEADLINE_MS = 90_000;
-const CHAT_JOB_DEADLINE_MESSAGE = 'Η ανάλυση άργησε πάνω από 90 δευτερόλεπτα και σταμάτησε. Δοκίμασε ξανά ή άλλαξε μοντέλο.';
+const MAX_STORED_CHAT_JOBS = 100;
+const MAX_CHAT_MESSAGES = 200;
+const MAX_SAVED_MESSAGES = 500;
 const edgeTtsVoices = new Set(['el-GR-NestorasNeural', 'el-GR-AthinaNeural']);
 const ttsRateLimit = rateLimit({
   windowMs: 60_000,
@@ -37,6 +40,158 @@ const ttsRateLimit = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
 });
+const chatRateLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 30,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+});
+const saveSessionRateLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 30,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+});
+
+function hashToken(value: string): Buffer {
+  return crypto.createHash('sha256').update(value, 'utf8').digest();
+}
+
+function isLoopbackAddress(address?: string): boolean {
+  if (!address) return false;
+  return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
+}
+
+function isAllowedLocalHost(hostHeader?: string): boolean {
+  if (!hostHeader) return true;
+  try {
+    const { hostname } = new URL(`http://${hostHeader}`);
+    const normalized = hostname.toLowerCase();
+    return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1' || normalized === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedLocalOrigin(originHeader?: string): boolean {
+  if (!originHeader) return true;
+  try {
+    const { hostname } = new URL(originHeader);
+    const normalized = hostname.toLowerCase();
+    return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1' || normalized === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function requireLocalOrAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
+  res.setHeader('Cache-Control', 'no-store');
+
+  const isLocal = isLoopbackAddress(req.socket.remoteAddress)
+    && isAllowedLocalHost(req.get('host'))
+    && isAllowedLocalOrigin(req.get('origin'));
+  if (isLocal) {
+    return next();
+  }
+
+  const configuredToken = (process.env.ADMIN_API_TOKEN || '').trim();
+  if (!configuredToken) {
+    return res.status(403).json({
+      error: 'Η πρόσβαση στα κλειδιά και στο ιστορικό επιτρέπεται μόνο τοπικά (localhost) ή με ADMIN_API_TOKEN.',
+    });
+  }
+
+  const authHeader = req.get('authorization') || '';
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  const providedToken = (req.get('x-admin-token') || bearerToken).trim();
+  if (!providedToken) {
+    return res.status(401).json({ error: 'Απαιτείται έγκυρο admin token.' });
+  }
+
+  if (!crypto.timingSafeEqual(hashToken(providedToken), hashToken(configuredToken))) {
+    return res.status(403).json({ error: 'Μη έγκυρο admin token.' });
+  }
+
+  return next();
+}
+
+function sanitizeVaultFilename(rawName: unknown, fallbackTimestamp: string): string {
+  if (typeof rawName !== 'string') return `${fallbackTimestamp}.enc`;
+  const trimmed = rawName
+    .normalize('NFC')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .trim()
+    .replace(/\.enc$/i, '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\.\.+/g, '_')
+    .replace(/^\.+/, '')
+    .slice(0, 80)
+    .trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..') return `${fallbackTimestamp}.enc`;
+  const candidate = `${path.basename(trimmed)}.enc`;
+  if (PROTECTED_VAULT_FILES.has(candidate.toLowerCase())) {
+    return `${trimmed}_session.enc`;
+  }
+  return candidate;
+}
+
+function resolveSessionFilePath(rawFilename: string): { filename: string; fullPath: string } | null {
+  if (typeof rawFilename !== 'string' || !rawFilename.trim()) return null;
+  const decoded = rawFilename.normalize('NFC').replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (decoded.includes('/') || decoded.includes('\\') || decoded.includes('..')) return null;
+  const filename = path.basename(decoded);
+  if (!filename.toLowerCase().endsWith('.enc')) return null;
+  if (PROTECTED_VAULT_FILES.has(filename.toLowerCase())) return null;
+  const vaultRoot = path.resolve(VAULT_DIR_PATH);
+  const fullPath = path.resolve(vaultRoot, filename);
+  if (!fullPath.startsWith(`${vaultRoot}${path.sep}`)) return null;
+  return { filename, fullPath };
+}
+
+function listSessionVaultFiles() {
+  if (!fs.existsSync(VAULT_DIR_PATH)) {
+    fs.mkdirSync(VAULT_DIR_PATH, { recursive: true });
+  }
+  return fs.readdirSync(VAULT_DIR_PATH)
+    .filter((file) => file.toLowerCase().endsWith('.enc') && !PROTECTED_VAULT_FILES.has(file.toLowerCase()));
+}
+
+function decodeDecryptedPayload(decryptedText: string, filename: string) {
+  try {
+    const parsed = JSON.parse(decryptedText) as {
+      version?: number;
+      filename?: string;
+      timestamp?: string;
+      messages?: Array<{ role: string; text: string; attachment?: unknown; timestamp?: string }>;
+      rawText?: string;
+    };
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.messages)) {
+      return {
+        success: true,
+        filename: parsed.filename || filename,
+        timestamp: parsed.timestamp,
+        structured: true,
+        messages: parsed.messages,
+        rawText: typeof parsed.rawText === 'string'
+          ? parsed.rawText
+          : parsed.messages.map((m) => `## ${m.role}\n\n${m.text || ''}`).join('\n\n'),
+      };
+    }
+  } catch {
+    // Plain-text encrypted session fallback.
+  }
+  return {
+    success: true,
+    filename,
+    structured: false,
+    rawText: decryptedText,
+  };
+}
+
+app.use(helmet({
+  contentSecurityPolicy: false,
+  crossOriginEmbedderPolicy: false,
+}));
 
 function resetProviderUsage() {
   googleRequestsToday = 0;
@@ -101,6 +256,11 @@ function removeExpiredChatJobs() {
   for (const [jobId, job] of chatJobs) {
     if (job.createdAt < expirationTime) chatJobs.delete(jobId);
   }
+  while (chatJobs.size > MAX_STORED_CHAT_JOBS) {
+    const oldestKey = chatJobs.keys().next().value;
+    if (!oldestKey) break;
+    chatJobs.delete(oldestKey);
+  }
 }
 
 // Body parser configuration for handling multimodal uploads (images, audio, video, pdfs)
@@ -125,17 +285,25 @@ app.post('/api/tts', ttsRateLimit, async (req, res) => {
       if (!res.headersSent) res.status(502).json({ error: 'Greek speech synthesis failed.' });
       else res.destroy();
     });
+    let headersSent = false;
     audioStream.once('data', (firstChunk) => {
+      if (res.writableEnded || res.destroyed) return;
+      headersSent = true;
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Cache-Control', 'no-store');
       res.write(firstChunk);
       audioStream.pipe(res);
     });
+    audioStream.once('end', () => {
+      tts.close();
+      if (!headersSent && !res.headersSent) {
+        res.status(502).json({ error: 'Greek speech synthesis returned empty audio.' });
+      }
+    });
     res.once('close', () => {
       if (!audioStream.destroyed) audioStream.destroy();
       tts.close();
     });
-    audioStream.pipe(res);
   } catch (error) {
     tts.close();
     console.error('Edge TTS request error:', error);
@@ -189,17 +357,14 @@ app.get('/api/status', async (req, res) => {
       }
     }
 
-    // Read vault files
-    if (!fs.existsSync(VAULT_DIR_PATH)) {
-      fs.mkdirSync(VAULT_DIR_PATH, { recursive: true });
-    }
-    const encFiles = fs.readdirSync(VAULT_DIR_PATH).filter((f) => f.endsWith('.enc'));
+    // Read vault session files (exclude encrypted API key store)
+    const encFiles = listSessionVaultFiles();
 
     res.json({
       online: isOnline,
       appName: 'nickbee',
       keyFile: {
-        path: KEY_FILE_PATH,
+        path: 'secret.key',
         exists: keyExists,
         valid: keyValid,
         fingerprint: keyFingerprint,
@@ -210,7 +375,7 @@ app.get('/api/status', async (req, res) => {
       },
       usage: getProviderUsage(),
       google,
-      apiKeys: getGeminiKeyInfo(),
+      apiKeys: getGeminiKeyInfo().map(({ masked: _masked, ...safeKey }) => safeKey),
       model: google.model,
     });
   } catch (error: any) {
@@ -218,7 +383,7 @@ app.get('/api/status', async (req, res) => {
       online: true,
       appName: 'nickbee',
       keyFile: {
-        path: KEY_FILE_PATH,
+        path: 'secret.key',
         exists: true,
         valid: true,
         fingerprint: 'HONEY-KEY',
@@ -229,17 +394,17 @@ app.get('/api/status', async (req, res) => {
       },
       usage: getProviderUsage(),
       google: getGeminiConfig(),
-      apiKeys: getGeminiKeyInfo(),
+      apiKeys: getGeminiKeyInfo().map(({ masked: _masked, ...safeKey }) => safeKey),
       model: getGeminiConfig().model,
     });
   }
 });
 
-app.get('/api/google/keys', (req, res) => {
+app.get('/api/google/keys', requireLocalOrAdmin, (req, res) => {
   res.json({ keys: getGeminiKeyInfo() });
 });
 
-app.post('/api/google/keys', (req, res) => {
+app.post('/api/google/keys', requireLocalOrAdmin, (req, res) => {
   try {
     res.json({ success: true, keys: addGeminiKey(req.body?.key || '', req.body) });
   } catch (error: any) {
@@ -247,7 +412,7 @@ app.post('/api/google/keys', (req, res) => {
   }
 });
 
-app.get('/api/google/keys/:index/reveal', (req, res) => {
+app.get('/api/google/keys/:index/reveal', requireLocalOrAdmin, (req, res) => {
   try {
     res.json(revealGeminiKey(Number(req.params.index)));
   } catch (error: any) {
@@ -255,7 +420,7 @@ app.get('/api/google/keys/:index/reveal', (req, res) => {
   }
 });
 
-app.patch('/api/google/keys/:index', (req, res) => {
+app.patch('/api/google/keys/:index', requireLocalOrAdmin, (req, res) => {
   try {
     const index = Number(req.params.index);
     const keys = req.body?.modelId ? updateGeminiKeyModel(index, req.body.modelId) : renameGeminiKey(index, req.body?.label || '');
@@ -265,7 +430,7 @@ app.patch('/api/google/keys/:index', (req, res) => {
   }
 });
 
-app.post('/api/google/keys/:index/select', (req, res) => {
+app.post('/api/google/keys/:index/select', requireLocalOrAdmin, (req, res) => {
   try {
     const keys = selectGeminiApi(Number(req.params.index));
     resetProviderUsage();
@@ -275,7 +440,7 @@ app.post('/api/google/keys/:index/select', (req, res) => {
   }
 });
 
-app.delete('/api/google/keys/:index', (req, res) => {
+app.delete('/api/google/keys/:index', requireLocalOrAdmin, (req, res) => {
   try {
     res.json({ success: true, keys: removeGeminiKey(Number(req.params.index)) });
   } catch (error: any) {
@@ -286,7 +451,7 @@ app.delete('/api/google/keys/:index', (req, res) => {
 // ---------------------------------------------------------
 // 1. Secret Key Management API
 // ---------------------------------------------------------
-app.get('/api/key/info', (req, res) => {
+app.get('/api/key/info', requireLocalOrAdmin, (req, res) => {
   try {
     if (!fs.existsSync(KEY_FILE_PATH)) {
       return res.json({ exists: false });
@@ -303,11 +468,11 @@ app.get('/api/key/info', (req, res) => {
   }
 });
 
-app.get('/api/key/download', (req, res) => {
+app.get('/api/key/download', requireLocalOrAdmin, (req, res) => {
   try {
     if (!fs.existsSync(KEY_FILE_PATH)) {
       const { cipher } = ensureKeyAndVault();
-      fs.writeFileSync(KEY_FILE_PATH, cipher.getKeyString(), 'utf8');
+      fs.writeFileSync(KEY_FILE_PATH, cipher.getKeyString(), { encoding: 'utf8', mode: 0o600 });
     }
     res.download(KEY_FILE_PATH, 'secret.key');
   } catch (err: any) {
@@ -315,7 +480,7 @@ app.get('/api/key/download', (req, res) => {
   }
 });
 
-app.post('/api/key/upload', (req, res) => {
+app.post('/api/key/upload', requireLocalOrAdmin, (req, res) => {
   try {
     const { key } = req.body;
     if (!key || typeof key !== 'string') {
@@ -323,7 +488,7 @@ app.post('/api/key/upload', (req, res) => {
     }
     // Validate key
     const cipher = new FernetCipher(key.trim());
-    fs.writeFileSync(KEY_FILE_PATH, key.trim(), 'utf8');
+    fs.writeFileSync(KEY_FILE_PATH, key.trim(), { encoding: 'utf8', mode: 0o600 });
     res.json({
       success: true,
       message: 'Secret key successfully updated',
@@ -334,10 +499,10 @@ app.post('/api/key/upload', (req, res) => {
   }
 });
 
-app.post('/api/key/generate', (req, res) => {
+app.post('/api/key/generate', requireLocalOrAdmin, (req, res) => {
   try {
     const newKey = FernetCipher.generateKey();
-    fs.writeFileSync(KEY_FILE_PATH, newKey, 'utf8');
+    fs.writeFileSync(KEY_FILE_PATH, newKey, { encoding: 'utf8', mode: 0o600 });
     const cipher = new FernetCipher(newKey);
     res.json({
       success: true,
@@ -352,11 +517,14 @@ app.post('/api/key/generate', (req, res) => {
 // ---------------------------------------------------------
 // 2. Chat & Multimodal Execution API
 // ---------------------------------------------------------
-app.post('/api/chat/jobs', (req, res) => {
+app.post('/api/chat/jobs', chatRateLimit, (req, res) => {
   const { messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId, mode } = req.body;
 
   if (!messages || !Array.isArray(messages) || messages.length === 0) {
     return res.status(400).json({ error: 'Messages array is required' });
+  }
+  if (messages.length > MAX_CHAT_MESSAGES) {
+    return res.status(400).json({ error: `Πάρα πολλά μηνύματα στο αίτημα (μέγιστο ${MAX_CHAT_MESSAGES}).` });
   }
 
   removeExpiredChatJobs();
@@ -370,12 +538,6 @@ app.post('/api/chat/jobs', (req, res) => {
   chatJobs.set(jobId, job);
 
   void (async () => {
-    const deadlineTimer = setTimeout(() => {
-      if (job.status !== 'pending') return;
-      job.error = CHAT_JOB_DEADLINE_MESSAGE;
-      job.completedAt = Date.now();
-      job.status = 'failed';
-    }, CHAT_JOB_DEADLINE_MS);
     try {
       const result = await executeSelectedChatTurn({
         messages,
@@ -386,24 +548,18 @@ app.post('/api/chat/jobs', (req, res) => {
         apiKeyId,
         mode: mode as StudyMode,
       });
-      if (job.status === 'pending') {
-        if (result.keySwitched) resetProviderUsage();
-        job.result = result;
-        job.completedAt = Date.now();
-        job.status = 'completed';
-      }
+      if (result.keySwitched) resetProviderUsage();
+      job.result = result;
+      job.completedAt = Date.now();
+      job.status = 'completed';
     } catch (error: unknown) {
       console.error('Chat job execution error:', error);
-      if (job.status === 'pending') {
-        const errorMessage = error instanceof Error ? error.message : 'Error communicating with AI engine';
-        job.error = errorMessage.startsWith('Όλα τα Google API keys απέτυχαν')
-          ? 'Όλα τα API keys δοκιμάστηκαν και είναι προσωρινά μη διαθέσιμα λόγω ορίου ή φόρτου. Δοκίμασε ξανά σε λίγο.'
-          : errorMessage;
-        job.completedAt = Date.now();
-        job.status = 'failed';
-      }
-    } finally {
-      clearTimeout(deadlineTimer);
+      const errorMessage = error instanceof Error ? error.message : 'Error communicating with AI engine';
+      job.error = errorMessage.startsWith('Όλα τα Google API keys απέτυχαν')
+        ? 'Όλα τα API keys δοκιμάστηκαν και είναι προσωρινά μη διαθέσιμα λόγω ορίου ή φόρτου. Δοκίμασε ξανά σε λίγο.'
+        : errorMessage;
+      job.completedAt = Date.now();
+      job.status = 'failed';
     }
   })();
 
@@ -423,12 +579,15 @@ app.get('/api/chat/jobs/:jobId', (req, res) => {
   });
 });
 
-app.post('/api/chat', async (req, res) => {
+app.post('/api/chat', chatRateLimit, async (req, res) => {
   try {
     const { messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId, mode } = req.body;
 
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: 'Messages array is required' });
+    }
+    if (messages.length > MAX_CHAT_MESSAGES) {
+      return res.status(400).json({ error: `Πάρα πολλά μηνύματα στο αίτημα (μέγιστο ${MAX_CHAT_MESSAGES}).` });
     }
 
     const result = await executeSelectedChatTurn({
@@ -459,12 +618,15 @@ app.post('/api/chat', async (req, res) => {
 // ---------------------------------------------------------
 // 3. Encrypted Session Management API (.enc)
 // ---------------------------------------------------------
-app.post('/api/sessions/save-encrypted', (req, res) => {
+app.post('/api/sessions/save-encrypted', requireLocalOrAdmin, saveSessionRateLimit, (req, res) => {
   try {
     const { historyLog, customFilename } = req.body;
 
     if (!historyLog || !Array.isArray(historyLog) || historyLog.length === 0) {
       return res.status(400).json({ error: 'Δεν υπήρχαν μηνύματα για αποθήκευση.' });
+    }
+    if (historyLog.length > MAX_SAVED_MESSAGES) {
+      return res.status(400).json({ error: `Πάρα πολλά μηνύματα για αποθήκευση (μέγιστο ${MAX_SAVED_MESSAGES}).` });
     }
 
     if (!fs.existsSync(KEY_FILE_PATH)) {
@@ -479,10 +641,7 @@ app.post('/api/sessions/save-encrypted', (req, res) => {
     const now = new Date();
     const pad = (n: number) => n.toString().padStart(2, '0');
     const timestampStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}`;
-    const safeCustomName = typeof customFilename === 'string'
-      ? customFilename.trim().replace(/\.enc$/i, '').replace(/[\\/:*?"<>|]/g, '_')
-      : '';
-    const filename = safeCustomName ? `${safeCustomName}.enc` : `${timestampStr}.enc`;
+    const filename = sanitizeVaultFilename(customFilename, timestampStr);
     const savedMessages = historyLog.map((entry: any) => ({
       ...entry,
       text: typeof entry.text === 'string' ? entry.text.replace(/\\\\(?=[()[\]a-zA-Z])/g, '\\') : entry.text,
@@ -516,16 +675,18 @@ app.post('/api/sessions/save-encrypted', (req, res) => {
       fs.mkdirSync(VAULT_DIR_PATH, { recursive: true });
     }
 
-    const targetFilePath = path.join(VAULT_DIR_PATH, filename);
-    fs.writeFileSync(targetFilePath, encryptedToken, 'utf8');
+    const resolved = resolveSessionFilePath(filename);
+    if (!resolved) {
+      return res.status(400).json({ error: 'Μη έγκυρο όνομα αρχείου.' });
+    }
+    fs.writeFileSync(resolved.fullPath, encryptedToken, { encoding: 'utf8', mode: 0o600 });
 
     res.json({
       success: true,
-      filename,
-      filePath: targetFilePath,
+      filename: resolved.filename,
       sizeBytes: encryptedToken.length,
       timestamp: timestampStr,
-      message: `🔒 Η συνομιλία αποθηκεύτηκε κρυπτογραφημένη ως: ${filename}`,
+      message: `🔒 Η συνομιλία αποθηκεύτηκε κρυπτογραφημένη ως: ${resolved.filename}`,
     });
   } catch (error: any) {
     console.error('Save session error:', error);
@@ -533,14 +694,122 @@ app.post('/api/sessions/save-encrypted', (req, res) => {
   }
 });
 
-const vaultReadDisabled = (_req: express.Request, res: express.Response) =>
-  res.status(410).json({ error: 'Reading saved sessions is disabled on this shared app.' });
+app.get('/api/sessions/list', requireLocalOrAdmin, (_req, res) => {
+  try {
+    const files = listSessionVaultFiles()
+      .map((filename) => {
+        const stat = fs.statSync(path.join(VAULT_DIR_PATH, filename));
+        return {
+          filename,
+          sizeBytes: stat.size,
+          createdAt: stat.birthtime.toISOString(),
+          modifiedAt: stat.mtime.toISOString(),
+        };
+      })
+      .sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
 
-app.get('/api/sessions/list', vaultReadDisabled);
-app.post('/api/sessions/decrypt', vaultReadDisabled);
-app.get('/api/sessions/download/:filename', vaultReadDisabled);
-app.delete('/api/sessions/:filename', vaultReadDisabled);
-app.patch('/api/sessions/:filename', vaultReadDisabled);
+    res.json({ files });
+  } catch (error: any) {
+    console.error('List sessions error:', error);
+    res.status(500).json({ error: error.message || 'Αποτυχία ανάγνωσης Vault.' });
+  }
+});
+
+app.post('/api/sessions/decrypt', requireLocalOrAdmin, (req, res) => {
+  try {
+    if (!fs.existsSync(KEY_FILE_PATH)) {
+      return res.status(400).json({ error: "Δεν βρέθηκε το αρχείο 'secret.key'." });
+    }
+
+    const { filename, rawEncryptedContent } = req.body || {};
+    const cipher = new FernetCipher(fs.readFileSync(KEY_FILE_PATH, 'utf8').trim());
+
+    if (typeof rawEncryptedContent === 'string' && rawEncryptedContent.trim()) {
+      const decrypted = cipher.decrypt(rawEncryptedContent.trim());
+      return res.json(decodeDecryptedPayload(decrypted, 'raw-token.enc'));
+    }
+
+    const resolved = resolveSessionFilePath(typeof filename === 'string' ? filename : '');
+    if (!resolved || !fs.existsSync(resolved.fullPath)) {
+      return res.status(404).json({ error: 'Το αρχείο συνομιλίας δεν βρέθηκε.' });
+    }
+
+    const encrypted = fs.readFileSync(resolved.fullPath, 'utf8').trim();
+    const decrypted = cipher.decrypt(encrypted);
+    return res.json(decodeDecryptedPayload(decrypted, resolved.filename));
+  } catch (error: any) {
+    console.error('Decrypt session error:', error);
+    res.status(400).json({ error: error.message || 'Αποτυχία αποκρυπτογράφησης.' });
+  }
+});
+
+app.get('/api/sessions/download/:filename', requireLocalOrAdmin, (req, res) => {
+  const resolved = resolveSessionFilePath(req.params.filename);
+  if (!resolved || !fs.existsSync(resolved.fullPath)) {
+    return res.status(404).json({ error: 'Το αρχείο δεν βρέθηκε.' });
+  }
+  res.download(resolved.fullPath, resolved.filename);
+});
+
+app.delete('/api/sessions', requireLocalOrAdmin, (_req, res) => {
+  try {
+    const files = listSessionVaultFiles();
+    let deletedCount = 0;
+    for (const filename of files) {
+      const resolved = resolveSessionFilePath(filename);
+      if (resolved && fs.existsSync(resolved.fullPath)) {
+        fs.unlinkSync(resolved.fullPath);
+        deletedCount += 1;
+      }
+    }
+    res.json({ success: true, deletedCount });
+  } catch (error: any) {
+    console.error('Clear sessions error:', error);
+    res.status(500).json({ error: error.message || 'Αποτυχία διαγραφής ιστορικού.' });
+  }
+});
+
+app.delete('/api/sessions/:filename', requireLocalOrAdmin, (req, res) => {
+  try {
+    const resolved = resolveSessionFilePath(req.params.filename);
+    if (!resolved || !fs.existsSync(resolved.fullPath)) {
+      return res.status(404).json({ error: 'Το αρχείο δεν βρέθηκε.' });
+    }
+    fs.unlinkSync(resolved.fullPath);
+    res.json({ success: true, filename: resolved.filename });
+  } catch (error: any) {
+    console.error('Delete session error:', error);
+    res.status(500).json({ error: error.message || 'Αποτυχία διαγραφής αρχείου.' });
+  }
+});
+
+app.patch('/api/sessions/:filename', requireLocalOrAdmin, (req, res) => {
+  try {
+    const current = resolveSessionFilePath(req.params.filename);
+    if (!current || !fs.existsSync(current.fullPath)) {
+      return res.status(404).json({ error: 'Το αρχείο δεν βρέθηκε.' });
+    }
+
+    const requestedName = typeof req.body?.filename === 'string' ? req.body.filename : '';
+    if (!requestedName.trim()) {
+      return res.status(400).json({ error: 'Απαιτείται νέο όνομα αρχείου.' });
+    }
+    const targetName = sanitizeVaultFilename(requestedName, '');
+    const target = resolveSessionFilePath(targetName);
+    if (!target) {
+      return res.status(400).json({ error: 'Μη έγκυρο νέο όνομα αρχείου.' });
+    }
+    if (target.fullPath !== current.fullPath && fs.existsSync(target.fullPath)) {
+      return res.status(409).json({ error: 'Υπάρχει ήδη αρχείο με αυτό το όνομα.' });
+    }
+
+    fs.renameSync(current.fullPath, target.fullPath);
+    res.json({ success: true, filename: target.filename });
+  } catch (error: any) {
+    console.error('Rename session error:', error);
+    res.status(500).json({ error: error.message || 'Αποτυχία μετονομασίας αρχείου.' });
+  }
+});
 
 // ---------------------------------------------------------
 // 4. Vite Dev Server & Static Asset Serving
@@ -560,8 +829,8 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🐝 nickbee terminal server listening on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`🐝 nickbee terminal server listening on http://${HOST}:${PORT}`);
   });
 }
 

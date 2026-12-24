@@ -16,7 +16,6 @@ import {
   Award,
   Sparkles,
   BookOpen,
-  Volume2,
   Maximize2,
   Minimize2,
 } from 'lucide-react';
@@ -39,11 +38,11 @@ import { parseExamFromText } from '../utils/examParser';
 import { parseConceptMapFromText } from '../utils/conceptMapParser';
 import { parseInteractiveWhiteboard } from '../utils/interactiveWhiteboardParser';
 import type { InteractiveWhiteboardData, InteractiveWhiteboardStep } from '../utils/interactiveWhiteboardParser';
-import { getReliableResponseEstimate } from '../utils/responseTimeEstimator';
 import { parseWhiteboardBlock, WhiteboardSteps } from './WhiteboardSteps';
 import { InteractiveWhiteboard } from './InteractiveWhiteboard';
 
 interface ChatAreaProps {
+  tabId: string;
   messages: ChatMessage[];
   isGenerating: boolean;
   lang: 'el' | 'en';
@@ -54,6 +53,7 @@ interface ChatAreaProps {
   chemistryWorkspaceRequest: number;
   layoutMode: 'mobile' | 'desktop';
   onSendMessage?: (text: string, attachments?: MultimodalAttachment[], mode?: StudyMode, displayText?: string) => Promise<string | undefined> | string | undefined;
+  onBoardFollowup?: (prompt: string) => Promise<string>;
   studyMode: StudyMode;
   interactiveBoardEnabled: boolean;
   currentTheme: AppTheme;
@@ -68,7 +68,7 @@ function extractQuizData(text: string): { cleanedText: string; quiz: QuizData | 
   const parsed = parseQuizFromText(text);
   if (!parsed.quiz && /\{[\s\S]*"questions"\s*:\s*\[[\s\S]*\}[\s\S]*\}/i.test(text)) {
     return {
-      cleanedText: '⚠️ Το Quiz δεν μπόρεσε να φορτωθεί. Τα δεδομένα του AI δεν ήταν έγκυρα.',
+      cleanedText: '',
       quiz: null,
     };
   }
@@ -166,22 +166,6 @@ function getUserPrompt(message: ChatMessage): string {
   return message.internalPrompt || message.text;
 }
 
-// True for raw or cut JSON. Such text is not a message for the user.
-function looksLikeRawBoardJson(text: string): boolean {
-  return /^\s*[[{]/.test(text) || /"(?:title|steps|board|speech)"\s*:/.test(text);
-}
-
-function boardFailureMessage(lang: 'el' | 'en', localModel: boolean) {
-  return {
-    headline: localModel
-      ? (lang === 'el' ? 'Το τοπικό μοντέλο δεν έδωσε έγκυρο πίνακα.' : 'The local model did not return a valid whiteboard.')
-      : (lang === 'el' ? 'Η απάντηση δεν είχε έγκυρη δομή διαδραστικού πίνακα.' : 'The response did not contain a valid interactive whiteboard structure.'),
-    detail: lang === 'el'
-      ? "Η απάντηση κόπηκε ή δεν είχε τη μορφή title + steps. Γι' αυτό δεν εμφανίζεται μισός πίνακας."
-      : 'The answer was cut off or did not have the title + steps form. A half board is not shown.',
-  };
-}
-
 function formatResponseDuration(durationMs: number, lang: 'el' | 'en'): string {
   const totalSeconds = Math.max(0, durationMs / 1000);
   if (totalSeconds < 60) {
@@ -195,6 +179,7 @@ function formatResponseDuration(durationMs: number, lang: 'el' | 'en'): string {
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
+  tabId,
   messages,
   isGenerating,
   lang,
@@ -205,6 +190,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   chemistryWorkspaceRequest,
   layoutMode,
   onSendMessage,
+  onBoardFollowup,
   studyMode,
   interactiveBoardEnabled,
   currentTheme,
@@ -222,9 +208,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const [editingMessageId, setEditingMessageId] = React.useState<string | null>(null);
   const [editingText, setEditingText] = React.useState('');
-  const [selectedStudyId, setSelectedStudyId] = React.useState<string | null>(null);
-  const [studyPanelVisible, setStudyPanelVisible] = React.useState(false);
-  const [dismissedStudyIds, setDismissedStudyIds] = React.useState<Set<string>>(() => new Set());
+  const [selectedStudyId, setSelectedStudyId] = React.useState<string | null>(() => {
+    try { return JSON.parse(localStorage.getItem(`nickbee-study-selection:${tabId}`) || 'null') as string | null; } catch { return null; }
+  });
+  const [studyPanelVisible, setStudyPanelVisible] = React.useState(() => localStorage.getItem(`nickbee-study-visible:${tabId}`) === 'true');
+  const [dismissedStudyIds, setDismissedStudyIds] = React.useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem(`nickbee-study-dismissed:${tabId}`) || '[]') as string[]); } catch { return new Set(); }
+  });
   const [chatColumnPercent, setChatColumnPercent] = React.useState(() => {
     const saved = Number(localStorage.getItem('nickbee-study-split'));
     return Number.isFinite(saved) && saved >= 32 && saved <= 68 ? saved : 54;
@@ -252,6 +242,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, []);
 
   useEffect(() => {
+    localStorage.setItem(`nickbee-study-selection:${tabId}`, JSON.stringify(selectedStudyId));
+  }, [tabId, selectedStudyId]);
+
+  useEffect(() => {
+    localStorage.setItem(`nickbee-study-visible:${tabId}`, String(studyPanelVisible));
+  }, [tabId, studyPanelVisible]);
+
+  useEffect(() => {
+    localStorage.setItem(`nickbee-study-dismissed:${tabId}`, JSON.stringify([...dismissedStudyIds]));
+  }, [tabId, dismissedStudyIds]);
+
+  useEffect(() => {
     if (!isGenerating) {
       setGenerationElapsedMs(0);
       return;
@@ -264,16 +266,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return () => window.clearInterval(timer);
   }, [isGenerating]);
 
-  const pendingUserMessage = isGenerating ? [...messages].reverse().find((message) => message.role === 'user') : undefined;
-  const estimateMode = pendingUserMessage?.requestMode || (interactiveBoardEnabled ? 'interactive_board' : studyMode);
-  const estimatedResponseSeconds = pendingUserMessage
-    ? getReliableResponseEstimate(
-      pendingUserMessage.requestModel || selectedModel,
-      estimateMode,
-      getUserPrompt(pendingUserMessage),
-      pendingUserMessage.attachments?.length ?? (pendingUserMessage.attachment ? 1 : 0),
-    )
-    : null;
   const elapsedSeconds = new Intl.NumberFormat(lang === 'el' ? 'el-GR' : 'en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
     .format(generationElapsedMs / 1000);
   const reportActiveWhiteboardStep = React.useCallback((
@@ -293,8 +285,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       return { id, title, stepIndex: index, totalSteps, board: step.board, speech: step.speech };
     });
   }, []);
-  // Keep memoized: a new board object restarts whiteboard playback.
-  const parsedMessages = React.useMemo(() => new Map(messages.flatMap((msg, messageIndex) => {
+  const parsedMessages = new Map(messages.flatMap((msg, messageIndex) => {
     if (msg.role !== 'model') return [];
     const previousUser = messages.slice(0, messageIndex).reverse().find((message) => message.role === 'user');
     const forceInteractiveBoard = previousUser?.requestMode === 'interactive_board' || previousUser?.requestMode === 'whiteboard';
@@ -302,7 +293,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       quizData: extractQuizData(msg.text),
       studyData: extractStudyData(msg.text, forceInteractiveBoard),
     }] as const];
-  })), [messages]);
+  }));
 
   const generatedStudyItems = messages.flatMap((msg) => {
     if (msg.role !== 'model') return [];
@@ -316,27 +307,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const requestedInteractiveBoard = previousUser?.requestMode === 'interactive_board' || previousUser?.requestMode === 'whiteboard';
     const interactiveWhiteboard = study.interactiveWhiteboard;
     if (requestedInteractiveBoard && !interactiveWhiteboard) {
-      const failureText = study.cleanedText.trim();
-      // Cut or raw JSON is not readable text. Show only the clear message.
-      const readableFailure = Boolean(failureText) && !looksLikeRawBoardJson(failureText);
-      const failure = boardFailureMessage(lang, selectedModel.startsWith('ollama:'));
       return [{
         id: msg.id,
         label: lang === 'el' ? 'Πίνακας' : 'Whiteboard',
         title: lang === 'el' ? 'Ο πίνακας δεν δημιουργήθηκε' : 'Whiteboard was not generated',
         content: (
           <div className="rounded-xl border border-amber-400/30 bg-amber-950/20 p-4 text-sm text-amber-100">
-            <p className="font-bold">{failure.headline}</p>
-            <p className="mt-2 text-xs leading-5 text-amber-200/80">{failure.detail}</p>
-            {readableFailure && (
+            <p className="font-bold">
+              {lang === 'el'
+                ? 'Η απάντηση δεν είχε έγκυρη δομή διαδραστικού πίνακα.'
+                : 'The response did not contain a valid interactive whiteboard structure.'}
+            </p>
+            {study.cleanedText.trim() && (
               <div className="markdown-body mt-3 rounded-lg border border-white/10 bg-black/25 p-3 text-sm leading-6 text-slate-100">
-                <MarkdownContent>{failureText}</MarkdownContent>
+                <MarkdownContent>{study.cleanedText}</MarkdownContent>
               </div>
             )}
             <button
               type="button"
               onClick={() => onSendMessage?.(
-                `${getUserPrompt(previousUser)}\n\nΗ προηγούμενη απάντηση δεν μπόρεσε να φορτωθεί ως πίνακας. Επέστρεψε μόνο ένα έγκυρο JSON αντικείμενο με title και 4-6 steps. Κάθε step πρέπει να έχει board και speech, και κανένα άλλο κείμενο ή Markdown.`,
+                `${getUserPrompt(previousUser)}\n\nΗ προηγούμενη απάντηση δεν μπόρεσε να φορτωθεί ως πίνακας. Επέστρεψε μόνο ένα έγκυρο JSON αντικείμενο με title και 4-6 steps: {"title":"...","steps":[{"board":"...","note":"..."}]}. Χωρίς markdown fences ή άλλο κείμενο.`,
                 previousUser.attachments,
                 'whiteboard',
                 previousUser.internalPrompt ? previousUser.text : undefined
@@ -362,6 +352,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             lang={lang}
             isActive={studyPanelVisible && selectedStudyId === msg.id}
             onActiveStepChange={(step, index) => reportActiveWhiteboardStep(msg.id, interactiveWhiteboard.title, step, index, interactiveWhiteboard.steps.length)}
+            onAskInsideBoard={onBoardFollowup}
           />
         ),
       }];
@@ -430,6 +421,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             lang={lang}
             isActive={studyPanelVisible && selectedStudyId === msg.id}
             onActiveStepChange={(step, index) => reportActiveWhiteboardStep(msg.id, interactiveWhiteboard.title, step, index, interactiveWhiteboard.steps.length)}
+            onAskInsideBoard={onBoardFollowup}
           />
         ),
       }];
@@ -817,9 +809,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             : undefined;
           const requestedLab = Boolean(previousUser && isInteractiveLabRequest(getUserPrompt(previousUser)));
           const requestedLabWithoutData = requestedLab && !studyData.labJson;
-          const requestedBoard = Boolean(previousUser?.requestMode === 'interactive_board' || previousUser?.requestMode === 'whiteboard');
-          const requestedBoardFailed = !isUser && requestedBoard && !studyData.interactiveWhiteboard;
-          const boardFailure = boardFailureMessage(lang, selectedModel.startsWith('ollama:'));
+          const requestedQuiz = Boolean(previousUser && (
+            previousUser.requestMode === 'quiz' ||
+            /\bquiz\b|κουίζ/i.test(getUserPrompt(previousUser))
+          ));
           const requestedLabText = msg.text
             .replace(/```(?:lab|json|flashcards|flashcard|quiz|socratic|fillblanks|exam|conceptmap|concept-map|map|whiteboard)\s*[\s\S]*?```/gi, '')
             .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
@@ -835,8 +828,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 ? '⚠️ Ζητήθηκε πρόβλεψη αντίδρασης, αλλά η απάντηση δεν περιείχε έγκυρο μοντέλο εργαστηρίου. Η απάντηση εμφανίζεται στην καρτέλα με δυνατότητα επανάληψης.'
                 : '⚠️ A reaction prediction was requested, but the response did not contain a valid lab model. The response is available in the study tab with a retry option.'
               : requestedLabText
-            : requestedBoardFailed
-            ? `⚠️ ${boardFailure.headline} ${boardFailure.detail}`
+            : requestedQuiz
+            ? quizData.quiz
+              ? ''
+              : lang === 'el'
+                ? 'Το κουίζ δεν ολοκληρώθηκε ως διαδραστική κάρτα. Δοκίμασε ξανά.'
+                : 'The quiz could not be completed as an interactive card. Please try again.'
             : quizData.quiz ? '' : studyData.cleanedText.replaceAll(CHEMISTRY_REACTION_REQUEST_MARKER, '').trim();
           const quiz = requestedLab ? null : quizData.quiz;
           const { session, fillQuiz, exam, conceptMap, lab, labJson, mermaidCode, whiteboard, interactiveWhiteboard } = studyData;
@@ -978,7 +975,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   {/* Exactly one response renderer: structured data never falls through to Markdown. */}
                   {isUser ? (
                     <div className="whitespace-pre-wrap font-mono leading-relaxed text-amber-100">{msg.text}</div>
-                  ) : quiz || deck || session || conceptMap || fillQuiz || exam || lab || labJson || mermaidCode || whiteboard || interactiveWhiteboard ? (
+                  ) : quiz ? (
+                    <InteractiveQuiz
+                      key={msg.id}
+                      quiz={quiz}
+                      currentTheme={currentTheme}
+                      lang={lang}
+                      isActive={true}
+                      onAskFollowup={(prompt) => onSendMessage?.(prompt)}
+                    />
+                  ) : deck || session || conceptMap || fillQuiz || exam || lab || labJson || mermaidCode || whiteboard || interactiveWhiteboard ? (
                     <div className="rounded-lg border border-amber-500/20 bg-black/20 px-3 py-2 text-xs text-amber-200/80">
                       {interactiveWhiteboard
                         ? (lang === 'el' ? 'Ο πίνακας ενημερώθηκε και εμφανίζεται στο πλαϊνό πάνελ.' : 'The board was updated and is open in the side panel.')
@@ -1060,29 +1066,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 </div>
 
                 <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-lg border border-white/10 bg-black/75 p-1 opacity-100 shadow-lg backdrop-blur transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
-                  {!isUser && speechText.trim() && 'speechSynthesis' in window && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        window.speechSynthesis.cancel();
-                        const utterance = new SpeechSynthesisUtterance(speechText.slice(0, 5000));
-                        utterance.lang = lang === 'el' ? 'el-GR' : 'en-US';
-                        window.speechSynthesis.speak(utterance);
-                      }}
-                      className="rounded px-1.5 py-1 text-[10px] text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
-                      title={lang === 'el' ? 'Ανάγνωση απάντησης' : 'Read answer aloud'}
-                      aria-label={lang === 'el' ? 'Ανάγνωση απάντησης' : 'Read answer aloud'}
-                    >
-                      <Volume2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => copyMessage(msg.text, msg.id)}
                     className="rounded px-1.5 py-1 text-[10px] text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
                     title="Copy message"
                   >
-                    {copiedId === msg.id ? 'Copied' : 'Copy'}
+                    {copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
                   </button>
                   {isUser && !msg.internalPrompt && onEditMessage && (
                     <button
@@ -1124,32 +1114,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             />
           </div>
           <div className={`p-3.5 rounded-xl ${currentTheme.classes.bgPanel} border ${currentTheme.classes.borderPrimary} text-xs text-amber-300 flex items-center gap-2 shadow-sm font-mono`}>
-            <div className="flex space-x-1">
-              <div
-                className="w-2 h-2 rounded-full bg-amber-400 animate-bounce"
-                style={{ animationDelay: '0ms' }}
-              />
-              <div
-                className="w-2 h-2 rounded-full bg-amber-400 animate-bounce"
-                style={{ animationDelay: '150ms' }}
-              />
-              <div
-                className="w-2 h-2 rounded-full bg-amber-400 animate-bounce"
-                style={{ animationDelay: '300ms' }}
-              />
-            </div>
+            <Sparkles className="w-4 h-4 text-amber-300 animate-pulse" />
             <span className="font-semibold text-amber-200">
               {lang === 'el'
                 ? `Σκέφτεται... ${elapsedSeconds} δευτ.`
                 : `Thinking... ${elapsedSeconds}s`}
             </span>
-            {estimatedResponseSeconds !== null && (
-              <span className="ml-auto text-[10px] text-slate-400 opacity-70">
-                {lang === 'el'
-                  ? `≈ ${new Intl.NumberFormat('el-GR', { maximumFractionDigits: 0 }).format(estimatedResponseSeconds)} δευτ.`
-                  : `≈ ${new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(estimatedResponseSeconds)}s`}
-              </span>
-            )}
           </div>
         </div>
       )}
@@ -1159,7 +1129,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       {inputBar}
       </div>
 
-      {studyPanelVisible && (
+      {/* The study space stays mounted while it is closed, so the board keeps its
+          writing progress. Closing the panel must not restart the lesson. */}
+      {(
         <>
         <div
           role="separator"
