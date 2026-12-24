@@ -119,7 +119,7 @@ export function ensureKeyAndVault(): { cipher: FernetCipher; keyExists: boolean;
 
   if (!keyExists) {
     const newKey = FernetCipher.generateKey();
-    fs.writeFileSync(KEY_FILE_PATH, newKey, 'utf8');
+    fs.writeFileSync(KEY_FILE_PATH, newKey, { encoding: 'utf8', mode: 0o600 });
     keyCreated = true;
     keyExists = true;
   }

@@ -11,6 +11,7 @@ import {
   Check,
   GraduationCap,
   Timer,
+  FolderLock,
 } from 'lucide-react';
 import { SystemStatus, AppTheme, ModelOption } from '../types';
 import { AVAILABLE_MODELS } from '../lib/themes';
@@ -21,6 +22,7 @@ interface HeaderProps {
   setActiveView: (view: 'studio') => void;
   onOpenThemeModal: () => void;
   onOpenUniversityHub?: () => void;
+  onOpenVault?: () => void;
   layoutMode: 'mobile' | 'desktop';
   onLayoutModeChange: (mode: 'mobile' | 'desktop') => void;
   selectedModel: string;
@@ -37,6 +39,7 @@ export const Header: React.FC<HeaderProps> = ({
   setActiveView,
   onOpenThemeModal,
   onOpenUniversityHub,
+  onOpenVault,
   layoutMode,
   onLayoutModeChange,
   selectedModel,
@@ -67,7 +70,7 @@ export const Header: React.FC<HeaderProps> = ({
   const installedModels = status?.google?.models || [];
   const visibleGoogleModels = installedModels.length > 0
     ? AVAILABLE_MODELS.filter((model) => installedModels.includes(model.id))
-    : AVAILABLE_MODELS.filter((model) => model.id === 'gemini-3.6-flash');
+    : AVAILABLE_MODELS.filter((model) => model.id === 'gemini-3.5-flash-lite');
   const visibleLocalModels = AVAILABLE_MODELS.filter((model) => model.id.startsWith('ollama:'));
   const hasProviderRetry = countdownSeconds > 0;
 
@@ -235,6 +238,25 @@ export const Header: React.FC<HeaderProps> = ({
               <Smartphone className="h-4 w-4" />
             </button>
           </div>
+
+          {/* Vault & API Keys Button */}
+          {onOpenVault && (
+            <button
+              id="btn-open-vault-modal"
+              type="button"
+              onClick={onOpenVault}
+              className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-mono font-medium text-amber-200 transition-all hover:border-amber-400 hover:bg-amber-500/15 sm:px-2.5 sm:py-1 ${currentTheme.classes.bgCard} ${currentTheme.classes.borderMuted}`}
+              title={lang === 'el' ? 'Ιστορικό, Vault & Κλειδιά' : 'History, Vault & Keys'}
+            >
+              <FolderLock className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden xl:inline">{lang === 'el' ? 'Vault & Κλειδιά' : 'Vault & Keys'}</span>
+              {typeof status?.vault?.fileCount === 'number' && status.vault.fileCount > 0 && (
+                <span className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px]">
+                  {status.vault.fileCount}
+                </span>
+              )}
+            </button>
+          )}
 
           {/* Theme & Shades Customizer Button */}
           <button

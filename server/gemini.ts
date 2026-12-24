@@ -33,8 +33,8 @@ const MODE_KEY_NUMBERS: Record<StudyMode, number> = {
   quiz: 5,
   code: 6,
 };
-const VALID_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'] as const;
-const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
+const VALID_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-1.5-flash', 'gemini-1.5-pro'] as const;
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GEMINI_KEYS_FILE = path.join(VAULT_DIR_PATH, 'gemini-keys.enc');
@@ -195,9 +195,52 @@ function getGeminiKeyRecords(): GeminiKeyRecord[] {
   return [...records.values()];
 }
 
+function redactSecret(message: string, secret?: string): string {
+  let sanitized = message.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
+  if (secret && secret.length >= 6) {
+    sanitized = sanitized.split(secret).join('[REDACTED]');
+  }
+  return sanitized;
+}
+
+function validateBaseUrl(rawUrl?: string): string {
+  const candidate = rawUrl?.trim();
+  if (!candidate) return GEMINI_API_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error('Μη έγκυρο baseUrl για provider.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Το baseUrl πρέπει να χρησιμοποιεί HTTPS.');
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    hostname === 'localhost'
+    || hostname.endsWith('.localhost')
+    || hostname.endsWith('.local')
+    || hostname === '::1'
+    || hostname === '[::1]'
+    || hostname.startsWith('127.')
+    || hostname.startsWith('10.')
+    || hostname.startsWith('192.168.')
+    || hostname.startsWith('169.254.')
+    || /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname)
+    || hostname === '0.0.0.0'
+  ) {
+    throw new Error('Δεν επιτρέπεται εσωτερική ή local διεύθυνση ως baseUrl.');
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
 function saveGeminiKeys(keys: GeminiKeyRecord[]) {
   const cipher = new FernetCipher(fs.readFileSync(KEY_FILE_PATH, 'utf8'));
-  fs.writeFileSync(GEMINI_KEYS_FILE, cipher.encrypt(JSON.stringify(keys.filter((record) => !record.environmentOnly).map(({ environmentOnly, studyMode, fallback, ...record }) => record))), 'utf8');
+  fs.writeFileSync(
+    GEMINI_KEYS_FILE,
+    cipher.encrypt(JSON.stringify(keys.filter((record) => !record.environmentOnly).map(({ environmentOnly, studyMode, fallback, ...record }) => record))),
+    { encoding: 'utf8', mode: 0o600 },
+  );
 }
 
 function keyFingerprint(key: string): string {
@@ -234,8 +277,12 @@ export function revealGeminiKey(index: number) {
 export function addGeminiKey(key: string, options: { label?: string; provider?: string; baseUrl?: string; model?: string } = {}) {
   const normalized = key.trim();
   if (!normalized) throw new Error('Το Google API key είναι υποχρεωτικό.');
+  const safeBaseUrl = validateBaseUrl(options.baseUrl);
+  const safeModel = options.model?.trim() && VALID_GEMINI_MODELS.includes(options.model.trim() as typeof VALID_GEMINI_MODELS[number])
+    ? options.model.trim()
+    : DEFAULT_GEMINI_MODEL;
   const keys = getGeminiKeyRecords();
-  if (!keys.some((record) => record.key === normalized)) saveGeminiKeys([...keys, { key: normalized, label: options.label?.trim() || `API ${keys.length + 1}`, provider: options.provider?.trim() || 'Google Gemini', baseUrl: options.baseUrl?.trim() || GEMINI_API_URL, model: options.model?.trim() || DEFAULT_GEMINI_MODEL, createdAt: new Date().toISOString(), lastUsedAt: null }]);
+  if (!keys.some((record) => record.key === normalized)) saveGeminiKeys([...keys, { key: normalized, label: (options.label?.trim() || `API ${keys.length + 1}`).slice(0, 60), provider: (options.provider?.trim() || 'Google Gemini').slice(0, 60), baseUrl: safeBaseUrl, model: safeModel, createdAt: new Date().toISOString(), lastUsedAt: null }]);
   return getGeminiKeyInfo();
 }
 
@@ -276,7 +323,7 @@ export function getGeminiConfig() {
   const keys = records.map((record) => record.key);
   return {
     configured: keys.length > 0,
-    models: [DEFAULT_GEMINI_MODEL],
+    models: [DEFAULT_GEMINI_MODEL, 'gemini-3.6-flash'],
     model: DEFAULT_GEMINI_MODEL,
     keyCount: keys.length,
   };
@@ -426,7 +473,7 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
     for (const keyIndex of requestOrder) {
       const apiKey = records[keyIndex].key;
       const record = records[keyIndex];
-      const primaryModel = modelOverride || (record.environmentOnly ? DEFAULT_GEMINI_MODEL : record.model || selectedModel);
+      const primaryModel = modelOverride || selectedModel || record.model || DEFAULT_GEMINI_MODEL;
       const requestModel = modelPass === 1 && record.provider === 'Google Gemini'
         ? FALLBACK_GEMINI_MODEL
         : primaryModel;
@@ -461,8 +508,8 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       }
       registerPoolRequest(poolId);
     const endpoint = record.provider === 'Google Gemini'
-      ? `${GEMINI_API_URL}/${encodeURIComponent(requestModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
-      : `${record.baseUrl.replace(/\/$/, '')}/chat/completions`;
+      ? `${GEMINI_API_URL}/${encodeURIComponent(requestModel)}:generateContent`
+      : `${validateBaseUrl(record.baseUrl).replace(/\/$/, '')}/chat/completions`;
     const body = record.provider === 'Google Gemini'
       ? requestBody
       : { model: requestModel, messages: [{ role: 'system', content: fullSystemInstruction }, ...messages.map((message) => ({ role: message.role === 'user' ? 'user' : 'assistant', content: message.text }))], temperature: 0.2 };
@@ -472,7 +519,12 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
     try {
       response = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(record.provider === 'Google Gemini' ? {} : { Authorization: `Bearer ${apiKey}` }) },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(record.provider === 'Google Gemini'
+            ? { 'x-goog-api-key': apiKey }
+            : { Authorization: `Bearer ${apiKey}` }),
+        },
         body: JSON.stringify(body),
         signal: providerController.signal,
       });
@@ -499,7 +551,7 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
       data = {};
     }
     if (!response.ok) {
-      lastError = data.error?.message || `Το Google Gemini API επέστρεψε HTTP ${response.status}.`;
+      lastError = redactSecret(data.error?.message || `Το Google Gemini API επέστρεψε HTTP ${response.status}.`, apiKey);
       const errorCode = data.error?.status || data.error?.code;
       const isHighDemand = response.status === 503 || /high demand/i.test(lastError);
       if (isHighDemand) {
@@ -507,10 +559,10 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
         failureKinds.add('high-demand');
         if (response.status === 429 || errorCode === 'RESOURCE_EXHAUSTED') failureKinds.add('rate-limit');
         const retryAfter = Number(response.headers.get('retry-after'));
-        const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 10_000;
+        const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 5_000;
         rateLimitedUntil.set(poolId, Date.now() + cooldownMs);
         rateLimitReason.set(poolId, 'High Demand');
-        waitBeforeNextRequest = true;
+        waitBeforeNextRequest = false;
         continue;
       }
       if (response.status === 429 || errorCode === 'RESOURCE_EXHAUSTED') {
@@ -571,5 +623,5 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
   if (failureKinds.has('configuration')) causes.push('Έλεγξε την εγκυρότητα και τα δικαιώματα των API keys (401/403).');
   if (failureKinds.has('api-error')) causes.push('Παρουσιάστηκε σφάλμα κλήσης ή ρυθμίσεων API.');
   if (causes.length === 0) causes.push('Δεν υπάρχει διαθέσιμο key αυτή τη στιγμή.');
-  throw new Error(`${causes.join(' ')} Τελευταία λεπτομέρεια: ${lastError}`);
+  throw new Error(`${causes.join(' ')} Τελευταία λεπτομέρεια: ${redactSecret(lastError)}`);
 }

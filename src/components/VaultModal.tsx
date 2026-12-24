@@ -23,7 +23,9 @@ import { AVAILABLE_MODELS } from '../lib/themes';
 interface VaultModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onLoadSessionToChat?: (messages: any[]) => void;
+  onLoadSessionToChat?: (messages: any[], title?: string) => void;
+  onClearLocalHistory?: () => void;
+  onDataChanged?: () => void;
   lang: 'el' | 'en';
 }
 
@@ -31,6 +33,8 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   isOpen,
   onClose,
   onLoadSessionToChat,
+  onClearLocalHistory,
+  onDataChanged,
   lang,
 }) => {
   const [vaultFiles, setVaultFiles] = useState<VaultFile[]>([]);
@@ -51,7 +55,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   const [apiLabelInput, setApiLabelInput] = useState('');
   const [apiProviderInput, setApiProviderInput] = useState('Google Gemini');
   const [apiBaseUrlInput, setApiBaseUrlInput] = useState('https://generativelanguage.googleapis.com/v1beta/models');
-  const [apiModelInput, setApiModelInput] = useState('gemini-3.6-flash');
+  const [apiModelInput, setApiModelInput] = useState('gemini-3.5-flash-lite');
   const [rawTokenInput, setRawTokenInput] = useState('');
   const [copiedTranscript, setCopiedTranscript] = useState(false);
 
@@ -74,17 +78,32 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     }
   };
 
-  useEffect(() => {
-    if (isOpen) {
-      fetchFiles();
-      const refreshKeys = () => fetch('/api/google/keys').then((res) => res.ok ? res.json() : null).then((data) => {
+  const refreshKeys = async () => {
+    try {
+      const res = await fetch('/api/google/keys');
+      if (res.ok) {
+        const data = await res.json();
         if (data?.keys) setGoogleKeys(data.keys);
-      }).catch(() => undefined);
-      refreshKeys();
-      const timer = window.setInterval(() => { setNow(Date.now()); refreshKeys(); }, 1000);
-      return () => window.clearInterval(timer);
+      }
+    } catch {
+      // Ignore transient refresh errors while modal is open.
     }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetchFiles();
+    refreshKeys();
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'key-mgr') return;
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+      void refreshKeys();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, activeTab]);
 
   if (!isOpen) return null;
 
@@ -145,14 +164,40 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     if (!window.confirm(lang === 'el' ? `Διαγραφή του αρχείου ${filename};` : `Delete ${filename}?`)) return;
 
     try {
-      await fetch(`/api/sessions/${filename}`, { method: 'DELETE' });
+      const res = await fetch(`/api/sessions/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Αποτυχία διαγραφής αρχείου.');
       await fetchFiles();
+      onDataChanged?.();
       if (selectedFile === filename) {
         setSelectedFile(null);
         setDecryptedSession(null);
       }
-    } catch (err) {
-      console.error('Delete error:', err);
+    } catch (err: any) {
+      setDecryptError(err.message || 'Delete error');
+    }
+  };
+
+  const handleDeleteAllSessions = async () => {
+    if (vaultFiles.length === 0) return;
+    const confirmed = window.confirm(
+      lang === 'el'
+        ? `Να διαγραφούν οριστικά και τα ${vaultFiles.length} αποθηκευμένα αρχεία συνομιλιών (.enc); (Τα API keys δεν επηρεάζονται.)`
+        : `Permanently delete all ${vaultFiles.length} saved session files (.enc)? (API keys are unaffected.)`
+    );
+    if (!confirmed) return;
+
+    try {
+      const res = await fetch('/api/sessions', { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Αποτυχία διαγραφής ιστορικού.');
+      setSelectedFile(null);
+      setDecryptedSession(null);
+      setDecryptError(null);
+      await fetchFiles();
+      onDataChanged?.();
+    } catch (err: any) {
+      setDecryptError(err.message || 'Delete all error');
     }
   };
 
@@ -161,7 +206,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     const currentName = filename.replace(/\.enc$/, '');
     const requestedName = window.prompt(lang === 'el' ? 'Νέο όνομα συνομιλίας:' : 'New conversation name:', currentName);
     if (!requestedName?.trim() || requestedName.trim() === currentName) return;
-    const res = await fetch(`/api/sessions/${filename}`, {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(filename)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ filename: requestedName }),
@@ -176,6 +221,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       setDecryptedSession((previous) => previous ? { ...previous, filename: data.filename } : previous);
     }
     await fetchFiles();
+    onDataChanged?.();
   };
 
   const handleUpdateKey = async () => {
@@ -193,6 +239,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
         text: lang === 'el' ? `Το secret.key ενημερώθηκε επιτυχώς! (Fingerprint: ${data.fingerprint})` : `secret.key updated! (Fingerprint: ${data.fingerprint})`,
       });
       setKeyInput('');
+      onDataChanged?.();
     } catch (err: any) {
       setKeyStatusMsg({ type: 'error', text: err.message });
     }
@@ -208,6 +255,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
         type: 'success',
         text: lang === 'el' ? `Νέο κλειδί δημιουργήθηκε! (Fingerprint: ${data.fingerprint})` : `New key generated! (Fingerprint: ${data.fingerprint})`,
       });
+      onDataChanged?.();
     } catch (err: any) {
       setKeyStatusMsg({ type: 'error', text: err.message });
     }
@@ -227,6 +275,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       setGoogleKeyInput('');
       setApiLabelInput('');
       setKeyStatusMsg({ type: 'success', text: lang === 'el' ? 'Το Google API key αποθηκεύτηκε κρυπτογραφημένα.' : 'Google API key saved encrypted.' });
+      onDataChanged?.();
     } catch (err: any) {
       setKeyStatusMsg({ type: 'error', text: err.message });
     }
@@ -239,6 +288,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       if (!res.ok) throw new Error(data.error || 'Failed to remove Google API key');
       setGoogleKeys(data.keys || []);
       setKeyStatusMsg({ type: 'success', text: lang === 'el' ? 'Το εφεδρικό Google API key αφαιρέθηκε.' : 'Fallback Google API key removed.' });
+      onDataChanged?.();
     } catch (err: any) {
       setKeyStatusMsg({ type: 'error', text: err.message });
     }
@@ -271,6 +321,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     const data = await res.json();
     if (res.ok) {
       setGoogleKeys(data.keys || []);
+      onDataChanged?.();
     }
     else setKeyStatusMsg({ type: 'error', text: data.error || 'Rename failed' });
   };
@@ -280,6 +331,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
     const data = await res.json();
     if (res.ok) {
       setGoogleKeys(data.keys || []);
+      onDataChanged?.();
     }
     else setKeyStatusMsg({ type: 'error', text: data.error || 'Selection failed' });
   };
@@ -291,7 +343,10 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       body: JSON.stringify({ modelId }),
     });
     const data = await res.json();
-    if (res.ok) setGoogleKeys(data.keys || []);
+    if (res.ok) {
+      setGoogleKeys(data.keys || []);
+      onDataChanged?.();
+    }
     else setKeyStatusMsg({ type: 'error', text: data.error || 'Model update failed' });
   };
 
@@ -381,18 +436,30 @@ export const VaultModal: React.FC<VaultModalProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-12 gap-4 h-full min-h-90">
               {/* File List Column */}
               <div className="md:col-span-5 border border-amber-500/20 rounded-xl p-3 flex flex-col bg-slate-900/50 overflow-hidden">
-                <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="text-xs font-bold text-amber-400">
                     {lang === 'el' ? 'Διαθέσιμες Κρυπτογραφημένες Συνομιλίες' : 'Available Encrypted Sessions'}
                   </span>
-                  <button
-                    onClick={fetchFiles}
-                    disabled={loading}
-                    className="p-1 rounded text-amber-400/60 hover:text-amber-300 cursor-pointer"
-                    title="Refresh list"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    {vaultFiles.length > 0 && (
+                      <button
+                        onClick={handleDeleteAllSessions}
+                        className="px-2 py-1 rounded text-[10px] border border-rose-500/30 text-rose-300 hover:bg-rose-950/50 cursor-pointer flex items-center gap-1"
+                        title={lang === 'el' ? 'Διαγραφή όλων των αρχείων .enc' : 'Delete all .enc files'}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{lang === 'el' ? 'Διαγραφή όλων' : 'Delete all'}</span>
+                      </button>
+                    )}
+                    <button
+                      onClick={fetchFiles}
+                      disabled={loading}
+                      className="p-1 rounded text-amber-400/60 hover:text-amber-300 cursor-pointer"
+                      title="Refresh list"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
@@ -431,7 +498,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
 
                         <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100">
                           <a
-                            href={`/api/sessions/download/${file.filename}`}
+                            href={`/api/sessions/download/${encodeURIComponent(file.filename)}`}
                             download
                             onClick={(e) => e.stopPropagation()}
                             className="p-1 rounded text-amber-400/60 hover:text-amber-300 hover:bg-amber-950/40"
@@ -458,6 +525,21 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                     ))
                   )}
                 </div>
+                {onClearLocalHistory && (
+                  <div className="mt-3 pt-2 border-t border-amber-500/15">
+                    <button
+                      onClick={() => {
+                        if (window.confirm(lang === 'el' ? 'Να διαγραφούν όλες οι ανοιχτές συνομιλίες από τον browser (localStorage);' : 'Clear all open chat tabs from browser storage?')) {
+                          onClearLocalHistory();
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-950/20 hover:bg-rose-950/40 text-rose-300 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{lang === 'el' ? 'Καθαρισμός ενεργών συνομιλιών (Browser)' : 'Clear active chats (Browser)'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Decrypted Inspector Column */}
@@ -487,7 +569,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       {decryptedSession.structured && decryptedSession.messages && onLoadSessionToChat && (
                         <button
                           onClick={() => {
-                            onLoadSessionToChat(decryptedSession.messages || []);
+                            onLoadSessionToChat(decryptedSession.messages || [], decryptedSession.filename.replace(/\.enc$/i, ''));
                             onClose();
                           }}
                           className="flex items-center gap-1 px-2.5 py-1 rounded text-xs bg-linear-to-r from-amber-500 to-yellow-500 text-slate-950 hover:from-amber-400 hover:to-yellow-400 font-bold transition-all cursor-pointer"

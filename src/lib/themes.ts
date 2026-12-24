@@ -167,12 +167,20 @@ export const APP_THEMES: AppTheme[] = [
 
 export const AVAILABLE_MODELS: ModelOption[] = [
   {
+    id: 'gemini-3.5-flash-lite',
+    name: 'Gemini 3.5 Flash Lite',
+    badge: '3.5 Lite',
+    descEl: 'Σταθερό, γρήγορο μοντέλο προεπιλογής',
+    descEn: 'Stable, fast default model',
+    isDefault: true,
+  },
+  {
     id: 'gemini-3.6-flash',
     name: 'Gemini 3.6 Flash',
     badge: '3.6 Flash',
-    descEl: 'Προεπιλογή Google για γρήγορες ακαδημαϊκές απαντήσεις',
-    descEn: 'Google default for fast academic answers',
-    isDefault: true,
+    descEl: 'Ισχυρό μοντέλο για γρήγορες ακαδημαϊκές απαντήσεις',
+    descEn: 'Fast model for academic answers',
+    isDefault: false,
   },
   {
     id: 'gemini-1.5-flash',

@@ -44,6 +44,7 @@ import { parseWhiteboardBlock, WhiteboardSteps } from './WhiteboardSteps';
 import { InteractiveWhiteboard } from './InteractiveWhiteboard';
 
 interface ChatAreaProps {
+  tabId: string;
   messages: ChatMessage[];
   isGenerating: boolean;
   lang: 'el' | 'en';
@@ -68,7 +69,7 @@ function extractQuizData(text: string): { cleanedText: string; quiz: QuizData | 
   const parsed = parseQuizFromText(text);
   if (!parsed.quiz && /\{[\s\S]*"questions"\s*:\s*\[[\s\S]*\}[\s\S]*\}/i.test(text)) {
     return {
-      cleanedText: '⚠️ Το Quiz δεν μπόρεσε να φορτωθεί. Τα δεδομένα του AI δεν ήταν έγκυρα.',
+      cleanedText: '',
       quiz: null,
     };
   }
@@ -179,6 +180,7 @@ function formatResponseDuration(durationMs: number, lang: 'el' | 'en'): string {
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
+  tabId,
   messages,
   isGenerating,
   lang,
@@ -206,9 +208,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const [editingMessageId, setEditingMessageId] = React.useState<string | null>(null);
   const [editingText, setEditingText] = React.useState('');
-  const [selectedStudyId, setSelectedStudyId] = React.useState<string | null>(null);
-  const [studyPanelVisible, setStudyPanelVisible] = React.useState(false);
-  const [dismissedStudyIds, setDismissedStudyIds] = React.useState<Set<string>>(() => new Set());
+  const [selectedStudyId, setSelectedStudyId] = React.useState<string | null>(() => {
+    try { return JSON.parse(localStorage.getItem(`nickbee-study-selection:${tabId}`) || 'null') as string | null; } catch { return null; }
+  });
+  const [studyPanelVisible, setStudyPanelVisible] = React.useState(() => localStorage.getItem(`nickbee-study-visible:${tabId}`) === 'true');
+  const [dismissedStudyIds, setDismissedStudyIds] = React.useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem(`nickbee-study-dismissed:${tabId}`) || '[]') as string[]); } catch { return new Set(); }
+  });
   const [chatColumnPercent, setChatColumnPercent] = React.useState(() => {
     const saved = Number(localStorage.getItem('nickbee-study-split'));
     return Number.isFinite(saved) && saved >= 32 && saved <= 68 ? saved : 54;
@@ -234,6 +240,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     host.className = 'study-content-host box-border w-full min-w-0 max-w-full';
     setStudyHost(host);
   }, []);
+
+  useEffect(() => {
+    localStorage.setItem(`nickbee-study-selection:${tabId}`, JSON.stringify(selectedStudyId));
+  }, [tabId, selectedStudyId]);
+
+  useEffect(() => {
+    localStorage.setItem(`nickbee-study-visible:${tabId}`, String(studyPanelVisible));
+  }, [tabId, studyPanelVisible]);
+
+  useEffect(() => {
+    localStorage.setItem(`nickbee-study-dismissed:${tabId}`, JSON.stringify([...dismissedStudyIds]));
+  }, [tabId, dismissedStudyIds]);
 
   useEffect(() => {
     if (!isGenerating) {
@@ -799,6 +817,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             : undefined;
           const requestedLab = Boolean(previousUser && isInteractiveLabRequest(getUserPrompt(previousUser)));
           const requestedLabWithoutData = requestedLab && !studyData.labJson;
+          const requestedQuiz = Boolean(previousUser && (
+            previousUser.requestMode === 'quiz' ||
+            /\bquiz\b|κουίζ/i.test(getUserPrompt(previousUser))
+          ));
           const requestedLabText = msg.text
             .replace(/```(?:lab|json|flashcards|flashcard|quiz|socratic|fillblanks|exam|conceptmap|concept-map|map|whiteboard)\s*[\s\S]*?```/gi, '')
             .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
@@ -814,6 +836,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 ? '⚠️ Ζητήθηκε πρόβλεψη αντίδρασης, αλλά η απάντηση δεν περιείχε έγκυρο μοντέλο εργαστηρίου. Η απάντηση εμφανίζεται στην καρτέλα με δυνατότητα επανάληψης.'
                 : '⚠️ A reaction prediction was requested, but the response did not contain a valid lab model. The response is available in the study tab with a retry option.'
               : requestedLabText
+            : requestedQuiz
+            ? quizData.quiz
+              ? ''
+              : lang === 'el'
+                ? 'Το κουίζ δεν ολοκληρώθηκε ως διαδραστική κάρτα. Δοκίμασε ξανά.'
+                : 'The quiz could not be completed as an interactive card. Please try again.'
             : quizData.quiz ? '' : studyData.cleanedText.replaceAll(CHEMISTRY_REACTION_REQUEST_MARKER, '').trim();
           const quiz = requestedLab ? null : quizData.quiz;
           const { session, fillQuiz, exam, conceptMap, lab, labJson, mermaidCode, whiteboard, interactiveWhiteboard } = studyData;
@@ -955,7 +983,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   {/* Exactly one response renderer: structured data never falls through to Markdown. */}
                   {isUser ? (
                     <div className="whitespace-pre-wrap font-mono leading-relaxed text-amber-100">{msg.text}</div>
-                  ) : quiz || deck || session || conceptMap || fillQuiz || exam || lab || labJson || mermaidCode || whiteboard || interactiveWhiteboard ? (
+                  ) : quiz ? (
+                    <InteractiveQuiz
+                      key={msg.id}
+                      quiz={quiz}
+                      currentTheme={currentTheme}
+                      lang={lang}
+                      isActive={true}
+                      onAskFollowup={(prompt) => onSendMessage?.(prompt)}
+                    />
+                  ) : deck || session || conceptMap || fillQuiz || exam || lab || labJson || mermaidCode || whiteboard || interactiveWhiteboard ? (
                     <div className="rounded-lg border border-amber-500/20 bg-black/20 px-3 py-2 text-xs text-amber-200/80">
                       {interactiveWhiteboard
                         ? (lang === 'el' ? 'Ο πίνακας ενημερώθηκε και εμφανίζεται στο πλαϊνό πάνελ.' : 'The board was updated and is open in the side panel.')

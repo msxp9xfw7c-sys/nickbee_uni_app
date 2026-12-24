@@ -65,6 +65,42 @@ const STUDY_MODE_LABELS: Record<StudyMode, { el: string; en: string }> = {
   code: { el: 'Κώδικας', en: 'Coding' },
 };
 
+async function compressImageFile(file: File): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number }> {
+  const sourceUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Η εικόνα δεν μπόρεσε να διαβαστεί.'));
+    reader.readAsDataURL(file);
+  });
+
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const element = new Image();
+    element.onload = () => resolve(element);
+    element.onerror = () => reject(new Error('Η εικόνα δεν υποστηρίζεται.'));
+    element.src = sourceUrl;
+  });
+
+  const maxDimension = 1600;
+  const scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext('2d');
+  if (!context) return { dataUrl: sourceUrl, mimeType: file.type, sizeBytes: file.size };
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+  const outputType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, outputType, 0.82));
+  if (!blob) return { dataUrl: sourceUrl, mimeType: file.type, sizeBytes: file.size };
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Η συμπιεσμένη εικόνα δεν μπόρεσε να διαβαστεί.'));
+    reader.readAsDataURL(blob);
+  });
+  return { dataUrl, mimeType: outputType, sizeBytes: blob.size };
+}
+
 export const InputBar: React.FC<InputBarProps> = ({
   onSendMessage,
   onSaveAndEncrypt,
@@ -87,6 +123,7 @@ export const InputBar: React.FC<InputBarProps> = ({
 }) => {
   const [inputText, setInputText] = useState('');
   const [attachments, setAttachments] = useState<MultimodalAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState('');
   const [isCompactViewport, setIsCompactViewport] = useState(() => window.matchMedia('(max-width: 639px)').matches);
   const [isListening, setIsListening] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
@@ -120,23 +157,41 @@ export const InputBar: React.FC<InputBarProps> = ({
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    Array.from(files).forEach((file) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result as string;
-        const base64Data = result.split(',')[1];
-        setAttachments((prev) => [
-          ...prev,
-          {
-            name: file.name,
-            mimeType: file.type || 'application/octet-stream',
-            dataBase64: base64Data,
-            sizeBytes: file.size,
-            previewUrl: file.type.startsWith('image/') ? result : undefined,
-          },
-        ]);
-      };
-      reader.readAsDataURL(file);
+    setAttachmentError('');
+    void Promise.all(Array.from(files).slice(0, 8).map(async (file) => {
+      if (file.size > 25 * 1024 * 1024) {
+        throw new Error('Το αρχείο είναι μεγαλύτερο από 25 MB.');
+      }
+      if (file.type.startsWith('image/')) {
+        const processed = await compressImageFile(file);
+        const base64Data = processed.dataUrl.split(',')[1];
+        if (!base64Data) throw new Error('Η εικόνα δεν μπόρεσε να προετοιμαστεί.');
+        return {
+          name: file.name,
+          mimeType: processed.mimeType,
+          dataBase64: base64Data,
+          sizeBytes: processed.sizeBytes,
+          previewUrl: processed.dataUrl,
+        } satisfies MultimodalAttachment;
+      }
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('Το αρχείο δεν μπόρεσε να διαβαστεί.'));
+        reader.readAsDataURL(file);
+      });
+      const base64Data = dataUrl.split(',')[1];
+      if (!base64Data) throw new Error('Το αρχείο δεν μπόρεσε να προετοιμαστεί.');
+      return {
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        dataBase64: base64Data,
+        sizeBytes: file.size,
+      } satisfies MultimodalAttachment;
+    })).then((processedAttachments) => {
+      setAttachments((prev) => [...prev, ...processedAttachments].slice(0, 8));
+    }).catch((error: unknown) => {
+      setAttachmentError(error instanceof Error ? error.message : 'Δεν ήταν δυνατή η φόρτωση του αρχείου.');
     });
 
     e.target.value = '';
@@ -204,7 +259,7 @@ export const InputBar: React.FC<InputBarProps> = ({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const handleSubmit = (e?: React.FormEvent, overrideText?: string) => {
+  const handleSubmit = (e?: React.FormEvent, overrideText?: string, modeOverride?: StudyMode) => {
     if (e) e.preventDefault();
     const textToSend = overrideText !== undefined ? overrideText : inputText;
     const trimmed = textToSend.trim();
@@ -226,7 +281,7 @@ export const InputBar: React.FC<InputBarProps> = ({
     if (editText !== undefined && editText !== null && onSubmitEdit) {
       onSubmitEdit(trimmed);
     } else {
-      onSendMessage(trimmed, attachments.length > 0 ? attachments : undefined, studyMode);
+      onSendMessage(trimmed, attachments.length > 0 ? attachments : undefined, modeOverride || studyMode);
     }
     setInputText('');
     setAttachments([]);
@@ -288,6 +343,12 @@ export const InputBar: React.FC<InputBarProps> = ({
             </div>
           </section>
         )}
+        {attachmentError && (
+          <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+            {attachmentError}
+          </div>
+        )}
+
         {/* Multi-Attachment preview banner */}
         {attachments.length > 0 && (
           <div className={`p-2.5 rounded-xl ${currentTheme.classes.badgeBg} border ${currentTheme.classes.borderPrimary} animate-fade-in text-xs space-y-2`}>
@@ -362,7 +423,8 @@ export const InputBar: React.FC<InputBarProps> = ({
                 onClick={() =>
                   handleSubmit(
                     undefined,
-                    'Παρακαλώ ανάλυσε τις συνημμένες φωτογραφίες της ύλης και δημιούργησε ένα διαδραστικό Κουίζ 10 ερωτήσεων πολλαπλής επιλογής (A, B, C, D) με αναλυτικές ακαδημαϊκές επεξηγήσεις και το αντίστοιχο ```quiz JSON block.'
+                    'Κάνε επανάληψη πάνω στις συνημμένες φωτογραφίες και δημιούργησε για μένα ένα διαδραστικό κουίζ 10 ερωτήσεων με τέσσερις επιλογές και απαντήσεις με εξηγήσεις.',
+                    'quiz'
                   )
                 }
                 className="px-2 py-0.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
