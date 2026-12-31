@@ -106,8 +106,32 @@ export class FernetCipher {
   }
 }
 
-export const KEY_FILE_PATH = path.join(process.cwd(), 'secret.key');
-export const VAULT_DIR_PATH = path.join(process.cwd(), 'vault');
+// Find the app folder even when the server is started from another folder.
+// cwd wins, so local behavior does not change.
+function resolveAppBaseDir(): string {
+  const candidates: string[] = [process.cwd()];
+  const add = (dir: string | undefined) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (!candidates.includes(resolved)) candidates.push(resolved);
+  };
+  const argvDir = process.argv[1] ? path.dirname(process.argv[1]) : '';
+  add(argvDir);
+  if (argvDir) add(path.resolve(argvDir, '..'));
+  const moduleDir = typeof __dirname === 'string' ? __dirname : '';
+  if (moduleDir) {
+    add(moduleDir);
+    add(path.resolve(moduleDir, '..'));
+  }
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'secret.key')) || fs.existsSync(path.join(dir, 'vault'))) return dir;
+  }
+  return process.cwd();
+}
+
+export const APP_BASE_DIR = resolveAppBaseDir();
+export const KEY_FILE_PATH = path.join(APP_BASE_DIR, 'secret.key');
+export const VAULT_DIR_PATH = path.join(APP_BASE_DIR, 'vault');
 
 export function ensureKeyAndVault(): { cipher: FernetCipher; keyExists: boolean; keyCreated: boolean } {
   if (!fs.existsSync(VAULT_DIR_PATH)) {

@@ -318,9 +318,18 @@ export const Header: React.FC<HeaderProps> = ({
                       ? (lang === 'el'
                           ? `Αρχείο ρυθμίσεων: ${status.env.loadedFiles[0]}`
                           : `Settings file: ${status.env.loadedFiles[0]}`)
-                      : (lang === 'el'
-                          ? 'Δεν βρέθηκε αρχείο .env στον φάκελο της εφαρμογής. Βάλε το .env δίπλα στο package.json και κάνε επανεκκίνηση.'
-                          : 'No .env file was found in the app folder. Put .env next to package.json and restart.')}
+                      : (() => {
+                          const p = status.providers;
+                          const anyReady = Boolean(p?.openrouter?.configured || p?.nvidia?.configured || p?.secondaryFallback?.configured || p?.gemini?.configured);
+                          if (anyReady) {
+                            return lang === 'el'
+                              ? 'Δεν βρέθηκε .env. Τα κλειδιά φορτώνονται από το Vault (κρυπτογραφημένα).'
+                              : 'No .env found. Keys are loaded from the Vault (encrypted).';
+                          }
+                          return lang === 'el'
+                            ? 'Δεν βρέθηκε αρχείο .env στον φάκελο της εφαρμογής. Βάλε τα κλειδιά στο Vault ή σε .env δίπλα στο package.json και κάνε επανεκκίνηση.'
+                            : 'No .env file was found in the app folder. Add keys in the Vault or in .env next to package.json and restart.';
+                        })()}
                   </div>
                 )}
                 {routingRows.length > 0 && (
