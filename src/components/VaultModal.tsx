@@ -52,9 +52,6 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   type ProviderKeyInfo = { name: string; envVar: string; configured: boolean; source: 'env' | 'vault' | 'none'; masked: string; fingerprint: string };
   const [providerKeys, setProviderKeys] = useState<ProviderKeyInfo[]>([]);
   const [providerInputs, setProviderInputs] = useState<Record<string, string>>({});
-  const [vaultLock, setVaultLock] = useState<{ exists: boolean; unlocked: boolean } | null>(null);
-  const [vaultPassInput, setVaultPassInput] = useState('');
-  const [vaultBusy, setVaultBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [revealedGoogleKeys, setRevealedGoogleKeys] = useState<Record<number, string>>({});
   const [googleKeyInput, setGoogleKeyInput] = useState('');
@@ -99,15 +96,6 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       if (res.ok) {
         const data = await res.json();
         if (data?.keys) setProviderKeys(data.keys);
-      }
-    } catch {
-      // Ignore transient refresh errors while modal is open.
-    }
-    try {
-      const res = await fetch('/api/vault/lock/status');
-      if (res.ok) {
-        const data = await res.json();
-        setVaultLock({ exists: Boolean(data.exists), unlocked: Boolean(data.unlocked) });
       }
     } catch {
       // Ignore transient refresh errors while modal is open.
@@ -329,72 +317,6 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       onDataChanged?.();
     } catch (err: any) {
       setKeyStatusMsg({ type: 'error', text: err.message });
-    }
-  };
-
-  const handleSetupVault = async () => {
-    const passphrase = vaultPassInput;
-    if (passphrase.length < 8) {
-      setKeyStatusMsg({ type: 'error', text: lang === 'el' ? 'Ο κωδικός θέλει τουλάχιστον 8 χαρακτήρες.' : 'The password needs at least 8 characters.' });
-      return;
-    }
-    setVaultBusy(true);
-    try {
-      const res = await fetch('/api/vault/setup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passphrase }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Αποτυχία δημιουργίας κωδικού Vault.');
-      setVaultLock({ exists: Boolean(data.exists), unlocked: Boolean(data.unlocked) });
-      setVaultPassInput('');
-      setKeyStatusMsg({ type: 'success', text: lang === 'el' ? 'Ο κωδικός Vault δημιουργήθηκε. Τα κλειδιά είναι πλέον κλειδωμένα με αυτόν.' : 'Vault password created. Keys are now locked with it.' });
-      await refreshKeys();
-      onDataChanged?.();
-    } catch (err: any) {
-      setKeyStatusMsg({ type: 'error', text: err.message });
-    } finally {
-      setVaultBusy(false);
-    }
-  };
-
-  const handleUnlockVault = async () => {
-    const passphrase = vaultPassInput;
-    if (!passphrase) return;
-    setVaultBusy(true);
-    try {
-      const res = await fetch('/api/vault/unlock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passphrase }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Αποτυχία ξεκλειδώματος Vault.');
-      setVaultLock({ exists: Boolean(data.exists), unlocked: Boolean(data.unlocked) });
-      setVaultPassInput('');
-      setKeyStatusMsg({ type: 'success', text: lang === 'el' ? 'Το Vault ξεκλείδωσε.' : 'Vault unlocked.' });
-      await refreshKeys();
-      onDataChanged?.();
-    } catch (err: any) {
-      setKeyStatusMsg({ type: 'error', text: err.message });
-    } finally {
-      setVaultBusy(false);
-    }
-  };
-
-  const handleLockVault = async () => {
-    try {
-      const res = await fetch('/api/vault/lock', { method: 'POST' });
-      const data = await res.json();
-      if (res.ok) {
-        setVaultLock({ exists: Boolean(data.exists), unlocked: Boolean(data.unlocked) });
-        setKeyStatusMsg({ type: 'success', text: lang === 'el' ? 'Το Vault κλείδωσε.' : 'Vault locked.' });
-        await refreshKeys();
-        onDataChanged?.();
-      }
-    } catch {
-      // Ignore transient errors.
     }
   };
 
@@ -845,58 +767,6 @@ export const VaultModal: React.FC<VaultModalProps> = ({
 
           {activeTab === 'key-mgr' && (
             <div className="space-y-4 max-w-2xl mx-auto py-2">
-              {vaultLock && (
-                <div className="p-4 rounded-xl border border-amber-500/30 bg-slate-900/70">
-                  <h3 className="text-xs font-bold text-amber-300 flex items-center gap-1.5 font-mono mb-2">
-                    {vaultLock.unlocked ? <Unlock className="w-3.5 h-3.5 text-emerald-400" /> : <Lock className="w-3.5 h-3.5 text-amber-400" />}
-                    {lang === 'el' ? 'Κωδικός Vault (κρυπτογράφηση κλειδιών)' : 'Vault password (key encryption)'}
-                    <span className={`ml-auto text-[10px] rounded border px-1.5 font-bold ${vaultLock.unlocked ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300' : 'border-amber-400/40 bg-amber-500/10 text-amber-300'}`}>
-                      {vaultLock.unlocked ? (lang === 'el' ? 'ξεκλείδωτο' : 'unlocked') : vaultLock.exists ? (lang === 'el' ? 'κλειδωμένο' : 'locked') : (lang === 'el' ? 'χωρίς κωδικό' : 'no password')}
-                    </span>
-                  </h3>
-                  <p className="text-[11px] text-amber-400/60 mb-3 leading-relaxed">
-                    {vaultLock.unlocked
-                      ? (lang === 'el'
-                          ? 'Τα κλειδιά είναι ανοιχτά μόνο σε αυτή τη συνεδρία. Ο κωδικός δεν αποθηκεύεται πουθενά. Σε επανεκκίνηση θα τον ξαναβάλεις.'
-                          : 'Keys are open only in this session. The password is never saved. After a restart you enter it again.')
-                      : vaultLock.exists
-                      ? (lang === 'el'
-                          ? 'Τα αποθηκευμένα κλειδιά είναι κρυπτογραφημένα με τον κωδικό σου. Βάλε τον κωδικό για να τα ανοίξεις.'
-                          : 'Saved keys are encrypted with your password. Enter the password to open them.')
-                      : (lang === 'el'
-                          ? 'Φτιάξε έναν κωδικό (τουλάχιστον 8 χαρακτήρες). Τα κλειδιά θα κρυπτογραφηθούν με αυτόν και δεν θα υπάρχει πουθενά στο repo.'
-                          : 'Create a password (at least 8 characters). Keys will be encrypted with it and will not be in the repo anywhere.')}
-                  </p>
-                  {vaultLock.unlocked ? (
-                    <button
-                      onClick={handleLockVault}
-                      className="px-3 py-1.5 rounded-lg border border-amber-500/40 hover:bg-amber-950/40 text-amber-300 text-xs font-mono font-bold cursor-pointer flex items-center gap-1.5"
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      {lang === 'el' ? 'Κλείδωμα' : 'Lock'}
-                    </button>
-                  ) : (
-                    <div className="flex gap-2">
-                      <input
-                        type="password"
-                        value={vaultPassInput}
-                        onChange={(e) => setVaultPassInput(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Enter') { vaultLock.exists ? handleUnlockVault() : handleSetupVault(); } }}
-                        placeholder={lang === 'el' ? 'Κωδικός Vault' : 'Vault password'}
-                        className="flex-1 p-2 text-xs font-mono rounded-lg border border-amber-500/30 bg-slate-950 text-amber-100 placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-                      />
-                      <button
-                        onClick={vaultLock.exists ? handleUnlockVault : handleSetupVault}
-                        disabled={vaultBusy || !vaultPassInput}
-                        className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer flex items-center gap-1.5"
-                      >
-                        {vaultLock.exists ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                        {vaultLock.exists ? (lang === 'el' ? 'Ξεκλείδωμα' : 'Unlock') : (lang === 'el' ? 'Δημιουργία κωδικού' : 'Create password')}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
               <div className="p-4 rounded-xl border border-amber-500/20 bg-slate-900/50">
                 <div className="flex items-center justify-between mb-2">
                   <h3 className="text-xs font-bold text-amber-300 flex items-center gap-1.5 font-mono">

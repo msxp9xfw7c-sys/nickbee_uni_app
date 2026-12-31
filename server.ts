@@ -14,12 +14,11 @@ import { addGeminiKey, executeChatTurn, getGeminiConfig, getGeminiKeyInfo, remov
 import { executeOllamaTurn } from './server/ollama';
 import { checkSecondaryFallback, executeManualChatTurn, executeRemoteChatTurn, getProviderStatus, parseManualModel, type TaskType } from './server/providers';
 import { clearProviderKeyInfo, getProviderKeyInfo, setProviderKeyInfo } from './server/provider-keys';
-import { getSecureVaultStatus, lockSecureVault, setupSecureVault, unlockSecureVault } from './server/secure-vault';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
-const PROTECTED_VAULT_FILES = new Set(['gemini-keys.enc', 'provider-keys.enc', 'secrets.enc']);
+const PROTECTED_VAULT_FILES = new Set(['gemini-keys.enc']);
 const dailyGoogleLimit = Number(process.env.GOOGLE_DAILY_LIMIT || 60);
 let googleRequestsToday = 0;
 let usageResetAt = getNextLocalDay();
@@ -481,7 +480,6 @@ app.get('/api/status', async (req, res) => {
       google,
       providers: getProviderStatus(),
       env: getEnvDiagnostics(),
-      vaultLock: getSecureVaultStatus(),
       apiKeys: getGeminiKeyInfo().map(({ masked: _masked, ...safeKey }) => safeKey),
       model: google.model,
     });
@@ -503,42 +501,10 @@ app.get('/api/status', async (req, res) => {
       google: getGeminiConfig(),
       providers: getProviderStatus(),
       env: getEnvDiagnostics(),
-      vaultLock: getSecureVaultStatus(),
       apiKeys: getGeminiKeyInfo().map(({ masked: _masked, ...safeKey }) => safeKey),
       model: getGeminiConfig().model,
     });
   }
-});
-
-const vaultRateLimit = rateLimit({
-  windowMs: 60_000,
-  limit: 20,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-});
-
-app.get('/api/vault/lock/status', requireLocalOrAdmin, (_req, res) => {
-  res.json(getSecureVaultStatus());
-});
-
-app.post('/api/vault/setup', requireLocalOrAdmin, vaultRateLimit, (req, res) => {
-  try {
-    res.json({ success: true, ...setupSecureVault(req.body?.passphrase) });
-  } catch (error: any) {
-    res.status(400).json({ error: cleanErrorMessage(error, 'Αποτυχία δημιουργίας κωδικού Vault.') });
-  }
-});
-
-app.post('/api/vault/unlock', requireLocalOrAdmin, vaultRateLimit, (req, res) => {
-  try {
-    res.json({ success: true, ...unlockSecureVault(req.body?.passphrase) });
-  } catch (error: any) {
-    res.status(400).json({ error: cleanErrorMessage(error, 'Αποτυχία ξεκλειδώματος Vault.') });
-  }
-});
-
-app.post('/api/vault/lock', requireLocalOrAdmin, (req, res) => {
-  res.json({ success: true, ...lockSecureVault() });
 });
 
 app.get('/api/providers/keys', requireLocalOrAdmin, (req, res) => {
