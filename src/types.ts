@@ -35,6 +35,8 @@ export interface ChatMessage {
   timestamp: string;
   groundingSources?: { title: string; url: string }[];
   modelUsed?: string;
+  provider?: string;
+  taskType?: string;
   apiKeyFingerprint?: string;
   responseDurationMs?: number;
   isStreaming?: boolean;
@@ -74,6 +76,12 @@ export interface SystemStatus {
     keyCount?: number;
   };
   apiKeys?: Array<{ index: number; fingerprint: string; label: string; accountId?: string; provider: string; model: string; modelId?: string; masked?: string; lastUsedAt: string | null; rpmUsed: number; rpmLimit: number; rpdUsed: number; rpdLimit: number; status: 'available' | 'rate-limited' | 'exhausted'; reason: string | null; rateLimitedUntil?: string | null; active?: boolean }>;
+  providers?: {
+    gemini?: { configured: boolean };
+    openrouter?: { configured: boolean; models?: Record<string, string[]> };
+    nvidia?: { configured: boolean; reasoningModel?: string; fastModel?: string };
+    secondaryFallback?: { configured: boolean; model?: string; masked?: string; fingerprint?: string };
+  };
   model: string;
 }
 

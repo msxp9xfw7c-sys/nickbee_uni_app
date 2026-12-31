@@ -37,6 +37,8 @@ interface ChatResponse {
   text?: string;
   groundingSources?: ChatMessage['groundingSources'];
   modelUsed?: string;
+  provider?: string;
+  taskType?: string;
   apiKeyFingerprint?: string;
   durationMs?: number;
 }
@@ -423,6 +425,8 @@ export default function App() {
         text: data.text || '',
         groundingSources: data.groundingSources,
         modelUsed: data.modelUsed,
+        provider: data.provider,
+        taskType: data.taskType,
         apiKeyFingerprint: data.apiKeyFingerprint,
         responseDurationMs,
         timestamp: new Date().toLocaleTimeString(),
@@ -483,7 +487,7 @@ export default function App() {
       });
       const responseDurationMs = Date.now() - requestStartedAt;
       recordResponseTime(selectedModel, requestMode, text, updatedUser.attachments?.length ?? 0, responseDurationMs);
-      const replacement: ChatMessage = { id: Math.random().toString(), role: 'model', text: data.text || '', groundingSources: data.groundingSources, modelUsed: data.modelUsed, apiKeyFingerprint: data.apiKeyFingerprint, responseDurationMs, timestamp: new Date().toLocaleTimeString() };
+      const replacement: ChatMessage = { id: Math.random().toString(), role: 'model', text: data.text || '', groundingSources: data.groundingSources, modelUsed: data.modelUsed, provider: data.provider, taskType: data.taskType, apiKeyFingerprint: data.apiKeyFingerprint, responseDurationMs, timestamp: new Date().toLocaleTimeString() };
       updateConversationTab(requestTabId, (current) => ({ ...current, messages: [...historyWithoutOldAnswer, replacement] }));
     } catch (error: any) {
       updateConversationTab(requestTabId, (current) => ({ ...current, messages: [...historyWithoutOldAnswer, { id: Math.random().toString(), role: 'model', text: `⚠️ [Σφάλμα] ${error.message || 'Edit regeneration failed'}`, timestamp: new Date().toLocaleTimeString() }] }));
