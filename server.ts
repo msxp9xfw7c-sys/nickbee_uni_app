@@ -11,7 +11,7 @@ import { createServer as createViteServer } from 'vite';
 import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH, ensureKeyAndVault } from './server/fernet';
 import { addGeminiKey, executeChatTurn, getGeminiConfig, getGeminiKeyInfo, removeGeminiKey, renameGeminiKey, revealGeminiKey, selectGeminiApi, updateGeminiKeyModel, type StudyMode } from './server/gemini';
 import { executeOllamaTurn } from './server/ollama';
-import { checkSecondaryFallback, executeRemoteChatTurn, getProviderStatus, type TaskType } from './server/providers';
+import { checkSecondaryFallback, executeManualChatTurn, executeRemoteChatTurn, getProviderStatus, parseManualModel, type TaskType } from './server/providers';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -318,9 +318,19 @@ async function executeSelectedChatTurn({
   mode?: StudyMode;
   taskType?: TaskType;
 }) {
-  const selectedModel = model.trim().toLowerCase();
-  if (selectedModel.startsWith('ollama:')) {
-    return executeOllamaTurn({ messages, model: selectedModel, useSearchGrounding, systemInstruction, mode });
+  // A manual pick (openrouter:..., nvidia:..., gemini:..., secondary:...) answers only with that model.
+  // Anything else keeps the automatic order. Ollama is not part of this chat; it has its own buddy chat.
+  if (parseManualModel(model)) {
+    return executeManualChatTurn({
+      messages,
+      modelId: model,
+      useSearchGrounding,
+      systemInstruction,
+      apiIndex,
+      apiKeyId,
+      mode,
+      beforeGemini: registerGoogleRequest,
+    });
   }
 
   return executeRemoteChatTurn({
@@ -682,6 +692,52 @@ app.get('/api/chat/jobs/:jobId', (req, res) => {
     ...(job.result ? { result: job.result } : {}),
     ...(job.error ? { error: job.error } : {}),
   });
+});
+
+const BUDDY_INSTRUCTION = `Είσαι το Μελισσάκι, ένα χαριτωμένο και φιλικό βοηθάκι μέσα στην εφαρμογή nickbee.
+Μιλάς απλά, ζεστά και σύντομα στα ελληνικά, το πολύ 4-5 προτάσεις.
+Απαντάς μόνο σε απλές ερωτήσεις και δίνεις συμβουλές καθημερινής ζωής, χαλάρωσης, οργάνωσης και σύντομες εξηγήσεις.
+Δεν λύνεις σχολικές ασκήσεις, δεν φτιάχνεις κουίζ ή πίνακες και δεν χρησιμοποιείς ειδικά εργαλεία.
+Αν κάτι δεν το ξέρεις, πες το απλά. Χωρίς Markdown πίνακες, χωρίς κώδικα και χωρίς μεγάλες λίστες.`;
+
+// Separate, simple chat with local Ollama. No study tools, no whiteboard, no attachments.
+app.post('/api/chat/buddy', chatRateLimit, async (req, res) => {
+  try {
+    const rawMessages = req.body?.messages;
+    if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
+      return res.status(400).json({ error: 'Messages array is required' });
+    }
+    if (rawMessages.length > 24) {
+      return res.status(400).json({ error: 'Πάρα πολλά μηνύματα στο Μελισσάκι (μέγιστο 24).' });
+    }
+    const messages: Array<{ role: 'user' | 'model'; text: string }> = [];
+    for (const item of rawMessages) {
+      const role = item?.role === 'user' ? 'user' : 'model';
+      const text = typeof item?.text === 'string' ? item.text.trim().slice(0, 2000) : '';
+      if (text) messages.push({ role, text });
+    }
+    if (!messages.some((message) => message.role === 'user')) {
+      return res.status(400).json({ error: 'Γράψε πρώτα ένα μήνυμα.' });
+    }
+    const startedAt = Date.now();
+    const result = await executeOllamaTurn({
+      messages,
+      mode: 'general',
+      systemOverride: BUDDY_INSTRUCTION,
+      maxTokens: 180,
+    });
+    const durationMs = Date.now() - startedAt;
+    console.log(`[providers] Buddy • ${result.modelUsed} • ${durationMs} ms`);
+    res.json({
+      text: result.text,
+      modelUsed: result.modelUsed,
+      provider: 'Ollama (τοπικά)',
+      durationMs,
+    });
+  } catch (error: unknown) {
+    console.error('Buddy chat error:', cleanErrorMessage(error));
+    res.status(500).json({ error: cleanErrorMessage(error, 'Το Μελισσάκι δεν μπορεί να απαντήσει τώρα.') });
+  }
 });
 
 app.post('/api/chat', chatRateLimit, async (req, res) => {

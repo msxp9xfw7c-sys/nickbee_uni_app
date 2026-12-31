@@ -402,6 +402,160 @@ export async function checkSecondaryFallback() {
   }
 }
 
+export type ManualProvider = 'openrouter' | 'nvidia' | 'gemini' | 'secondary';
+
+/** Reads a manual model id like `openrouter:model-name`, `nvidia:model`, `gemini:model` or `secondary:model`. */
+export function parseManualModel(modelId: string): { provider: ManualProvider; model: string } | null {
+  const raw = (modelId || '').trim();
+  const separator = raw.indexOf(':');
+  if (separator <= 0) return null;
+  const prefix = raw.slice(0, separator).toLowerCase();
+  const model = raw.slice(separator + 1).trim();
+  if (!model) return null;
+  if (prefix !== 'openrouter' && prefix !== 'nvidia' && prefix !== 'gemini' && prefix !== 'secondary') return null;
+  return { provider: prefix, model };
+}
+
+/**
+ * Runs one turn on the exact provider and model the user picked.
+ * There is no automatic failover here: a manual choice must answer or fail clearly.
+ */
+export async function executeManualChatTurn({
+  messages,
+  modelId,
+  useSearchGrounding = false,
+  systemInstruction,
+  apiIndex,
+  apiKeyId,
+  mode = 'general',
+  beforeGemini,
+}: {
+  messages: ChatMessage[];
+  modelId: string;
+  useSearchGrounding?: boolean;
+  systemInstruction?: string;
+  apiIndex?: number;
+  apiKeyId?: string | null;
+  mode?: StudyMode;
+  beforeGemini?: () => void;
+}): Promise<RemoteTurnResult> {
+  const turnStartedAt = Date.now();
+  const parsed = parseManualModel(modelId);
+  if (!parsed) throw new ProviderError('Μη έγκυρη επιλογή μοντέλου.', false);
+  const hasImages = containsImage(messages);
+  const resolvedTask: TaskType = classifyTaskType({ messages, mode });
+
+  const finish = (result: { text: string; modelUsed: string; keySwitched: boolean; provider: string; apiKeyFingerprint?: string; apiIndex?: number; groundingSources?: Array<{ title?: string; uri?: string }> }): RemoteTurnResult => {
+    const durationMs = Date.now() - turnStartedAt;
+    return { ...result, taskType: resolvedTask, durationMs, durationSeconds: Math.round(durationMs / 10) / 100 };
+  };
+
+  try {
+    if (parsed.provider === 'openrouter') {
+      const openrouter = getOpenRouterConfig();
+      if (!openrouter.apiKey) {
+        throw new ProviderError('Το OpenRouter δεν έχει κλειδί. Βάλε OPENROUTER_API_KEY στο .env.', false);
+      }
+      const result = await runOpenAICompatible({
+        config: {
+          name: 'OpenRouter',
+          baseUrl: openrouter.baseUrl,
+          apiKey: openrouter.apiKey,
+          model: parsed.model,
+          supportsVision: true,
+        },
+        messages,
+        systemInstruction,
+        mode,
+      });
+      return finish({ ...result, apiKeyFingerprint: keyFingerprint(openrouter.apiKey) });
+    }
+
+    if (parsed.provider === 'nvidia') {
+      const nvidia = getNvidiaConfig();
+      const key = nvidia.apiKey || nvidia.fastApiKey;
+      if (!key) {
+        throw new ProviderError('Το NVIDIA Build δεν έχει κλειδί. Βάλε NVIDIA_API_KEY στο .env.', false);
+      }
+      if (hasImages) {
+        throw new ProviderError('Το NVIDIA Build δεν διαβάζει εικόνες. Επίλεξε μοντέλο OpenRouter ή Gemini για εικόνες.', false);
+      }
+      const result = await runOpenAICompatible({
+        config: {
+          name: 'NVIDIA',
+          baseUrl: nvidia.baseUrl,
+          apiKey: key,
+          model: parsed.model,
+          supportsVision: false,
+        },
+        messages,
+        systemInstruction,
+        mode,
+        disableThinking: resolvedTask === 'fast',
+      });
+      return finish({ ...result, apiKeyFingerprint: keyFingerprint(key) });
+    }
+
+    if (parsed.provider === 'gemini') {
+      if (!getGeminiConfig().configured) {
+        throw new ProviderError('Το Google Gemini δεν έχει κλειδί. Βάλε GEMINI_API_KEY στο .env.', false);
+      }
+      beforeGemini?.();
+      const result = await executeChatTurn({
+        messages,
+        systemInstruction,
+        model: parsed.model,
+        modelOverride: parsed.model,
+        useSearchGrounding,
+        apiIndex,
+        apiKeyId,
+        mode,
+      });
+      return finish({
+        text: result.text,
+        modelUsed: result.modelUsed,
+        keySwitched: result.keySwitched,
+        provider: 'Google Gemini',
+        apiKeyFingerprint: result.apiKeyFingerprint,
+        apiIndex: result.apiIndex,
+        groundingSources: result.groundingSources,
+      });
+    }
+
+    const secondary = getSecondaryFallbackConfig();
+    if (!secondary.apiKey) {
+      throw new ProviderError('Το δεύτερο κλειδί δεν έχει οριστεί. Βάλε SECONDARY_FALLBACK_KEY στο .env.', false);
+    }
+    const rawText = await runGeminiWithKey({
+      apiKey: secondary.apiKey,
+      model: parsed.model,
+      messages,
+      systemInstruction,
+      mode,
+    });
+    let text = rawText;
+    if (mode === 'whiteboard') {
+      const boardJson = extractWhiteboardJsonText(rawText);
+      if (!boardJson) throw new ProviderError('Ο SECONDARY_FALLBACK δεν έδωσε έγκυρο πίνακα.', false);
+      text = boardJson;
+    } else if (mode === 'quiz') {
+      const quizJson = extractQuizJsonText(rawText);
+      if (!quizJson) throw new ProviderError('Ο SECONDARY_FALLBACK δεν έδωσε έγκυρο κουίζ.', false);
+      text = `\`\`\`quiz\n${quizJson}\n\`\`\``;
+    }
+    return finish({
+      text,
+      modelUsed: `secondary:${parsed.model}`,
+      keySwitched: false,
+      provider: 'SECONDARY_FALLBACK',
+      apiKeyFingerprint: keyFingerprint(secondary.apiKey),
+    });
+  } catch (error) {
+    if (error instanceof ProviderError) throw error;
+    throw new ProviderError(redact(error instanceof Error ? error.message : String(error)), false);
+  }
+}
+
 export type RemoteTurnResult = {
   text: string;
   modelUsed: string;

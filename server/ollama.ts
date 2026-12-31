@@ -246,12 +246,16 @@ export async function executeOllamaTurn({
   model = OLLAMA_MODEL_ID,
   useSearchGrounding = false,
   mode = 'general',
+  systemOverride,
+  maxTokens,
 }: {
   messages: ChatMessage[];
   systemInstruction?: string;
   model?: string;
   useSearchGrounding?: boolean;
   mode?: StudyMode;
+  systemOverride?: string;
+  maxTokens?: number;
 }) {
   if (useSearchGrounding) {
     throw new Error('Η αναζήτηση Google δεν υποστηρίζεται από το τοπικό Ollama. Απενεργοποίησέ την ή επίλεξε μοντέλο Gemini.');
@@ -269,7 +273,9 @@ export async function executeOllamaTurn({
       role: 'system',
       content: isWhiteboardMode
         ? LOCAL_WHITEBOARD_INSTRUCTION
-        : buildChatSystemInstruction({ messages, systemInstruction, mode: effectiveMode, compact: true }),
+        : systemOverride
+          ? systemOverride
+          : buildChatSystemInstruction({ messages, systemInstruction, mode: effectiveMode, compact: true }),
     },
     ...contents,
   ];
@@ -302,7 +308,7 @@ export async function executeOllamaTurn({
             temperature: wantsJson ? 0.2 : 0.3,
             repeat_penalty: 1.12,
             num_ctx: OLLAMA_NUM_CTX,
-            num_predict: isWhiteboardMode ? 560 : mode === 'quiz' ? 700 : 350,
+            num_predict: isWhiteboardMode ? 560 : mode === 'quiz' ? 700 : maxTokens || 350,
           },
           ...(isWhiteboardMode ? { format: WHITEBOARD_JSON_SCHEMA } : mode === 'quiz' ? { format: 'json' } : {}),
         }),

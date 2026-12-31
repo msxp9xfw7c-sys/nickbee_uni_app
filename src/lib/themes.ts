@@ -198,21 +198,22 @@ export const AVAILABLE_MODELS: ModelOption[] = [
     descEn: 'Stronger model for complex analysis',
     isDefault: false,
   },
-  {
-    id: 'ollama:gemma3:4b',
-    name: 'Τοπικό Ollama · gemma3:4b',
-    badge: 'Ollama 4B',
-    descEl: 'Τοπικό μοντέλο μέσω Ollama στο http://localhost:11434',
-    descEn: 'Local model through Ollama at http://localhost:11434',
-  },
-  {
-    id: 'ollama:qwen/qwen3-4b-thinking-2507',
-    name: 'Τοπικό Ollama · qwen3-4b-thinking',
-    badge: 'Ollama Qwen',
-    descEl: 'Τοπικό μοντέλο Qwen 3 4B Thinking μέσω Ollama',
-    descEn: 'Local Qwen 3 4B Thinking model through Ollama',
-  },
 ];
+
+export const AUTO_MODEL_ID = 'auto';
+
+/** True for the automatic choice and for manual provider:model ids. Ollama is not part of this chat. */
+export function isValidModelId(id: string): boolean {
+  return id === AUTO_MODEL_ID || /^(gemini|openrouter|nvidia|secondary):.+/.test(id);
+}
+
+/** Keeps saved choices and upgrades old plain Gemini ids to manual Gemini ids. */
+export function normalizeModelId(saved: string | null | undefined): string {
+  if (saved === AUTO_MODEL_ID) return saved;
+  if (saved && isValidModelId(saved)) return saved;
+  if (saved && AVAILABLE_MODELS.some((model) => model.id === saved)) return `gemini:${saved}`;
+  return AUTO_MODEL_ID;
+}
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   themeId: 'honey-gold',

@@ -10,6 +10,7 @@ import { InputBar } from './components/InputBar';
 import { ThemeModal } from './components/ThemeModal';
 import { UniversityHubModal } from './components/UniversityHubModal';
 import { VaultModal } from './components/VaultModal';
+import { BuddyChat } from './components/BuddyChat';
 import nickbeeLogo from './assets/images/nickbee_logo_1787475390904.jpg';
 import {
   ChatMessage,
@@ -19,7 +20,7 @@ import {
   AppTheme,
   StudyMode,
 } from './types';
-import { APP_THEMES, AVAILABLE_MODELS, DEFAULT_THEME_SETTINGS } from './lib/themes';
+import { APP_THEMES, DEFAULT_THEME_SETTINGS, normalizeModelId } from './lib/themes';
 import { AlertCircle, Check, Laptop, Smartphone, Trash2 } from 'lucide-react';
 import { recordResponseTime } from './utils/responseTimeEstimator';
 
@@ -67,7 +68,7 @@ async function requestChat(payload: Record<string, unknown>): Promise<ChatRespon
   while (true) {
     await new Promise((resolve) => window.setTimeout(resolve, 1500));
     if (Date.now() - pollingStartedAt > 200_000) {
-      throw new Error('Η AI ανάλυση έληξε χωρίς απόκριση. Δοκίμασε ξανά ή έλεγξε το Ollama.');
+      throw new Error('Η AI ανάλυση έληξε χωρίς απόκριση. Δοκίμασε ξανά ή επίλεξε άλλο μοντέλο.');
     }
     const response = await fetch(`/api/chat/jobs/${encodeURIComponent(created.jobId)}`);
     const job = await response.json() as {
@@ -83,10 +84,7 @@ async function requestChat(payload: Record<string, unknown>): Promise<ChatRespon
 }
 
 export default function App() {
-  const defaultModelId = (() => {
-    const saved = localStorage.getItem('nickbee_model');
-    return AVAILABLE_MODELS.some((model) => model.id === saved) ? saved! : 'gemini-3.5-flash-lite';
-  })();
+  const defaultModelId = normalizeModelId(localStorage.getItem('nickbee_model'));
   const defaultStudyMode: StudyMode = (() => {
     const saved = localStorage.getItem('nickbee-study-mode');
     if (saved === 'exercise') return 'math_physics';
@@ -108,7 +106,7 @@ export default function App() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed.map((tab) => ({
             ...tab,
-            modelId: AVAILABLE_MODELS.some((model) => model.id === tab.modelId) ? tab.modelId : defaultModelId,
+            modelId: normalizeModelId(tab.modelId),
             studyMode: ['general', 'math_physics', 'whiteboard', 'vision', 'quiz', 'code'].includes(tab.studyMode)
               ? tab.studyMode
               : defaultStudyMode,
@@ -324,7 +322,7 @@ export default function App() {
           fileCount: 0,
           files: [],
         },
-        model: selectedModel || 'gemini-3.5-flash-lite',
+        model: selectedModel || 'auto',
       }
     );
   };
@@ -842,6 +840,9 @@ export default function App() {
         lang={lang}
         currentTheme={currentTheme}
       />
+
+      {/* Separate local chat buddy (Ollama only). It does not touch app tools or history. */}
+      <BuddyChat lang={lang} />
     </div>
   );
 }

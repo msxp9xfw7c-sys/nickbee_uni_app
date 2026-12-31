@@ -47,14 +47,94 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
 
-  const currentModelObj =
-    AVAILABLE_MODELS.find((m) => m.id === selectedModel) || AVAILABLE_MODELS[0];
+  const labelForModel = (modelId: string): { name: string; badge: string } => {
+    if (modelId === 'auto') return { name: lang === 'el' ? 'Αυτόματη επιλογή' : 'Automatic choice', badge: 'Auto' };
+    const separator = modelId.indexOf(':');
+    const prefix = separator > 0 ? modelId.slice(0, separator) : '';
+    const model = separator > 0 ? modelId.slice(separator + 1) : modelId;
+    if (prefix === 'gemini') {
+      const known = AVAILABLE_MODELS.find((item) => item.id === model);
+      return { name: known?.name || model, badge: known?.badge || 'Gemini' };
+    }
+    if (prefix === 'openrouter') return { name: model, badge: 'OpenRouter' };
+    if (prefix === 'nvidia') return { name: model, badge: 'NVIDIA' };
+    if (prefix === 'secondary') return { name: model, badge: lang === 'el' ? 'Δεύτερο' : 'Second' };
+    return { name: modelId, badge: modelId };
+  };
+  const currentModel = labelForModel(selectedModel);
   const installedModels = status?.google?.models || [];
   const visibleGoogleModels = installedModels.length > 0
     ? AVAILABLE_MODELS.filter((model) => installedModels.includes(model.id))
     : AVAILABLE_MODELS.filter((model) => model.id === 'gemini-3.5-flash-lite');
-  const visibleLocalModels = AVAILABLE_MODELS.filter((model) => model.id.startsWith('ollama:'));
   const providerStatus = status?.providers;
+
+  type PickModel = { id: string; name: string; descEl: string; descEn: string };
+  const providerGroups: Array<{ key: string; label: string; tag: string; models: PickModel[] }> = [];
+  if (providerStatus?.gemini?.configured && visibleGoogleModels.length > 0) {
+    providerGroups.push({
+      key: 'gemini',
+      label: 'Google Gemini',
+      tag: 'gemini',
+      models: visibleGoogleModels.map((model) => ({
+        id: `gemini:${model.id}`,
+        name: model.name,
+        descEl: `${model.descEl} · απευθείας επιλογή`,
+        descEn: `${model.descEn} · direct choice`,
+      })),
+    });
+  }
+  const openrouterModels = providerStatus?.openrouter?.configured
+    ? [...new Set([
+        ...(providerStatus.openrouter.models?.vision || []),
+        ...(providerStatus.openrouter.models?.reasoning || []),
+        ...(providerStatus.openrouter.models?.fast || []),
+      ])]
+    : [];
+  if (openrouterModels.length > 0) {
+    providerGroups.push({
+      key: 'openrouter',
+      label: 'OpenRouter',
+      tag: 'openrouter',
+      models: openrouterModels.map((model) => ({
+        id: `openrouter:${model}`,
+        name: model,
+        descEl: 'Απευθείας μέσω OpenRouter',
+        descEn: 'Directly through OpenRouter',
+      })),
+    });
+  }
+  const nvidiaModels = providerStatus?.nvidia?.configured || providerStatus?.nvidia?.fastConfigured
+    ? [...new Set([providerStatus.nvidia?.reasoningModel, providerStatus.nvidia?.fastModel].filter((value): value is string => Boolean(value)))]
+    : [];
+  if (nvidiaModels.length > 0) {
+    providerGroups.push({
+      key: 'nvidia',
+      label: 'NVIDIA Build',
+      tag: 'nvidia',
+      models: nvidiaModels.map((model) => ({
+        id: `nvidia:${model}`,
+        name: model,
+        descEl: 'NVIDIA Build · κείμενο μόνο',
+        descEn: 'NVIDIA Build · text only',
+      })),
+    });
+  }
+  const secondaryModel = providerStatus?.secondaryFallback?.configured
+    ? providerStatus.secondaryFallback.model || ''
+    : '';
+  if (secondaryModel) {
+    providerGroups.push({
+      key: 'secondary',
+      label: lang === 'el' ? 'Δεύτερο κλειδί' : 'Second key',
+      tag: 'secondary',
+      models: [{
+        id: `secondary:${secondaryModel}`,
+        name: secondaryModel,
+        descEl: 'Τελευταία εφεδρική επιλογή · κείμενο',
+        descEn: 'Last fallback · text',
+      }],
+    });
+  }
   const routingRows = providerStatus
     ? [
         {
@@ -149,11 +229,11 @@ export const Header: React.FC<HeaderProps> = ({
               id="btn-model-selector"
               onClick={() => setModelDropdownOpen(!modelDropdownOpen)}
               className={`flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-mono font-bold text-white shadow-xs transition-all hover:border-amber-300 cursor-pointer ${currentTheme.classes.bgCard} ${currentTheme.classes.borderPrimary}`}
-              title={currentModelObj.name}
+              title={currentModel.name}
               aria-label={lang === 'el' ? 'Επιλογή AI Μοντέλου' : 'Select AI model'}
             >
               <Cpu className="w-4 h-4 text-amber-400" />
-              <span className="hidden md:inline font-mono text-[11px]">{currentModelObj.badge}</span>
+              <span className="hidden md:inline font-mono text-[11px]">{currentModel.badge}</span>
               <ChevronDown className="w-3 h-3 text-slate-400" />
             </button>
 
@@ -161,51 +241,77 @@ export const Header: React.FC<HeaderProps> = ({
               <div
                 className={`absolute left-0 sm:right-0 sm:left-auto mt-2 w-72 max-w-[calc(100vw-1.5rem)] max-h-[75vh] overflow-y-auto rounded-xl shadow-2xl border ${currentTheme.classes.borderPrimary} ${currentTheme.classes.bgPanel} p-2 z-50 animate-fade-in font-mono`}
               >
-                {[
-                  { label: lang === 'el' ? 'Μοντέλο Google Gemini' : 'Google Gemini Model', models: visibleGoogleModels, provider: 'Google' },
-                  { label: lang === 'el' ? 'Τοπικό Ollama' : 'Local Ollama', models: visibleLocalModels, provider: 'localhost:11434' },
-                ].map((group) => (
-                  <section key={group.provider}>
+                <section>
+                  <div className="text-[10px] font-bold text-slate-400 px-2 py-1 uppercase tracking-wider border-b border-white/10 mb-1 flex items-center justify-between">
+                    <span>{lang === 'el' ? 'Μοντέλο' : 'Model'}</span>
+                    <span className="text-amber-400">auto</span>
+                  </div>
+                  <div className="space-y-1 mb-2">
+                    <button
+                      onClick={() => {
+                        onSelectModel('auto');
+                        setModelDropdownOpen(false);
+                      }}
+                      className={`w-full text-left p-2 rounded-lg text-xs transition-all flex items-start justify-between cursor-pointer ${
+                        selectedModel === 'auto'
+                          ? `${currentTheme.classes.badgeBg} ${currentTheme.classes.badgeText} border ${currentTheme.classes.borderPrimary} font-bold`
+                          : 'text-slate-300 hover:bg-white/5 border border-transparent'
+                      }`}
+                    >
+                      <div>
+                        <div className="font-bold">{lang === 'el' ? 'Αυτόματη επιλογή' : 'Automatic choice'}</div>
+                        <div className="text-[10px] opacity-70 mt-0.5 leading-tight">
+                          {lang === 'el'
+                            ? 'Διαλέγει μόνο του provider και μοντέλο κατάλληλο για την ερώτηση'
+                            : 'Picks the right provider and model for the question'}
+                        </div>
+                      </div>
+                      {selectedModel === 'auto' && <Check className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-1" />}
+                    </button>
+                  </div>
+                </section>
+                {providerGroups.map((group) => (
+                  <section key={group.key}>
                     <div className="text-[10px] font-bold text-slate-400 px-2 py-1 uppercase tracking-wider border-b border-white/10 mb-1 flex items-center justify-between">
                       <span>{group.label}</span>
-                      <span className="text-amber-400">{group.provider}</span>
+                      <span className="text-amber-400">{group.tag}</span>
                     </div>
                     <div className="space-y-1 mb-2">
                       {group.models.map((model) => {
-                    const isSelected = selectedModel === model.id;
-                    return (
-                      <button
-                        key={model.id}
-                        onClick={() => {
-                          onSelectModel(model.id);
-                          setModelDropdownOpen(false);
-                        }}
-                        className={`w-full text-left p-2 rounded-lg text-xs transition-all flex items-start justify-between cursor-pointer ${
-                          isSelected
-                            ? `${currentTheme.classes.badgeBg} ${currentTheme.classes.badgeText} border ${currentTheme.classes.borderPrimary} font-bold`
-                            : 'text-slate-300 hover:bg-white/5 border border-transparent'
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-bold">{model.name}</span>
-                            {model.isDefault && (
-                              <span className="text-[9px] px-1 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40">
-                                Default
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] opacity-70 mt-0.5 leading-tight">
-                            {lang === 'el' ? model.descEl : model.descEn}
-                          </div>
-                        </div>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-1" />}
-                      </button>
-                    );
+                        const isSelected = selectedModel === model.id;
+                        return (
+                          <button
+                            key={model.id}
+                            onClick={() => {
+                              onSelectModel(model.id);
+                              setModelDropdownOpen(false);
+                            }}
+                            className={`w-full text-left p-2 rounded-lg text-xs transition-all flex items-start justify-between gap-2 cursor-pointer ${
+                              isSelected
+                                ? `${currentTheme.classes.badgeBg} ${currentTheme.classes.badgeText} border ${currentTheme.classes.borderPrimary} font-bold`
+                                : 'text-slate-300 hover:bg-white/5 border border-transparent'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold break-all">{model.name}</div>
+                              <div className="text-[10px] opacity-70 mt-0.5 leading-tight">
+                                {lang === 'el' ? model.descEl : model.descEn}
+                              </div>
+                            </div>
+                            {isSelected && <Check className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-1" />}
+                          </button>
+                        );
                       })}
                     </div>
                   </section>
                 ))}
+                {providerGroups.length === 0 && (
+                  <div className="px-2 py-1 mb-2 text-[10px] text-slate-400 leading-tight">
+                    {lang === 'el'
+                      ? 'Δεν υπάρχουν έτοιμα κλειδιά provider. Η αυτόματη επιλογή δουλεύει με όποιον provider έχει κλειδί στο .env.'
+                      : 'No provider keys are ready. Automatic choice uses any provider that has a key in .env.'}
+                  </div>
+                )}
                 {routingRows.length > 0 && (
                   <section>
                     <div className="text-[10px] font-bold text-slate-400 px-2 py-1 uppercase tracking-wider border-b border-white/10 mb-1 flex items-center justify-between">
