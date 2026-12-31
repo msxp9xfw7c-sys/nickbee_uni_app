@@ -79,8 +79,8 @@ export interface SystemStatus {
   providers?: {
     gemini?: { configured: boolean };
     openrouter?: { configured: boolean; models?: Record<string, string[]> };
-    nvidia?: { configured: boolean; reasoningModel?: string; fastModel?: string };
-    secondaryFallback?: { configured: boolean; model?: string; masked?: string; fingerprint?: string };
+    nvidia?: { configured: boolean; fastConfigured?: boolean; reasoningModel?: string; fastModel?: string };
+    secondaryFallback?: { configured: boolean; model?: string; fingerprint?: string };
   };
   model: string;
 }

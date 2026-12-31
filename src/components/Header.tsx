@@ -83,10 +83,10 @@ export const Header: React.FC<HeaderProps> = ({
           label: lang === 'el' ? 'Δεύτερο κλειδί' : 'Second key',
           ready: Boolean(providerStatus.secondaryFallback?.configured),
           hintEl: providerStatus.secondaryFallback?.configured
-            ? `τελευταία επιλογή · ${providerStatus.secondaryFallback.masked || ''} ${providerStatus.secondaryFallback.model || ''}`.trim()
+            ? `τελευταία επιλογή · ${providerStatus.secondaryFallback.model || ''}`.trim()
             : 'τελευταία επιλογή · κείμενο',
           hintEn: providerStatus.secondaryFallback?.configured
-            ? `last choice · ${providerStatus.secondaryFallback.masked || ''} ${providerStatus.secondaryFallback.model || ''}`.trim()
+            ? `last choice · ${providerStatus.secondaryFallback.model || ''}`.trim()
             : 'last choice · text',
         },
       ]

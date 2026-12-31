@@ -45,7 +45,8 @@ function redact(text: string, apiKey?: string): string {
     .replace(/nvapi-[A-Za-z0-9_-]{10,}/g, '[REDACTED]')
     .replace(/sk-or-[A-Za-z0-9_-]{10,}/g, '[REDACTED]')
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]')
-    .replace(/AQ\.[A-Za-z0-9_-]{16,}/g, '[REDACTED]');
+    .replace(/AQ\.[A-Za-z0-9_-]{16,}/g, '[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]');
   if (apiKey && apiKey.length >= 6) safe = safe.split(apiKey).join('[REDACTED]');
   return safe;
 }
@@ -54,14 +55,12 @@ function keyFingerprint(key: string): string {
   return key ? crypto.createHash('sha256').update(key).digest('hex').slice(0, 8) : '';
 }
 
-function maskKey(key: string): string {
-  if (key.length < 12) return '***';
-  return `${key.slice(0, 4)}…${key.slice(-4)}`;
-}
-
-export function getNvidiaConfig(): { apiKey: string; baseUrl: string; reasoningModel: string; fastModel: string } {
+export function getNvidiaConfig(): { apiKey: string; fastApiKey: string; baseUrl: string; reasoningModel: string; fastModel: string } {
+  const apiKey = readEnv('NVIDIA_API_KEY');
   return {
-    apiKey: readEnv('NVIDIA_API_KEY'),
+    apiKey,
+    // Fast calls use their own key when it exists. Otherwise they reuse the main NVIDIA key.
+    fastApiKey: readEnv('NVIDIA_FAST_API_KEY', apiKey),
     baseUrl: readEnv('NVIDIA_BASE_URL', 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, ''),
     reasoningModel: readEnv('NVIDIA_REASONING_MODEL', 'nvidia/nemotron-3-ultra-550b-a55b'),
     fastModel: readEnv('NVIDIA_FAST_MODEL', 'nvidia/nemotron-3.5-lightning-30b-a3b'),
@@ -108,14 +107,14 @@ export function getProviderStatus() {
     openrouter: { configured: Boolean(openrouter.apiKey), models: openrouter.models },
     nvidia: {
       configured: Boolean(nvidia.apiKey),
+      fastConfigured: Boolean(nvidia.fastApiKey),
       reasoningModel: nvidia.reasoningModel,
       fastModel: nvidia.fastModel,
     },
     secondaryFallback: {
       configured: Boolean(secondary.apiKey),
       model: secondary.model,
-      // Only a short mask and a hash, never the key itself.
-      masked: maskKey(secondary.apiKey),
+      // Only a short hash, never the key itself.
       fingerprint: keyFingerprint(secondary.apiKey),
     },
   };
@@ -230,8 +229,9 @@ async function runOpenAICompatible({
         top_p: 0.9,
         max_tokens: mode === 'whiteboard' || mode === 'quiz' ? 1600 : 900,
         stream: false,
-        // Ollama-style flag used by the NVIDIA fast model to skip hidden thinking.
-        ...(disableThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+        // Ask the provider to skip hidden thinking for quick answers when it is supported.
+        ...(disableThinking && config.name === 'OpenRouter' ? { reasoning: { enabled: false } } : {}),
+        ...(disableThinking && config.name !== 'OpenRouter' ? { chat_template_kwargs: { enable_thinking: false } } : {}),
       }),
       signal: controller.signal,
     });
@@ -380,7 +380,7 @@ async function runGeminiWithKey({
 /** Small test call used by the health endpoint. Never returns or logs the key. */
 export async function checkSecondaryFallback() {
   const { apiKey, model } = getSecondaryFallbackConfig();
-  if (!apiKey) return { configured: false, ok: false, model, fingerprint: '', masked: '***', detail: 'Δεν έχει οριστεί SECONDARY_FALLBACK_KEY.' };
+  if (!apiKey) return { configured: false, ok: false, model, fingerprint: '', detail: 'Δεν έχει οριστεί SECONDARY_FALLBACK_KEY.' };
   const startedAt = Date.now();
   try {
     await runGeminiWithKey({
@@ -389,14 +389,13 @@ export async function checkSecondaryFallback() {
       messages: [{ role: 'user', text: 'Απάντησε με μία μόνο λέξη: εντάξει' }],
       mode: 'general',
     });
-    return { configured: true, ok: true, model, fingerprint: keyFingerprint(apiKey), masked: maskKey(apiKey), durationMs: Date.now() - startedAt };
+    return { configured: true, ok: true, model, fingerprint: keyFingerprint(apiKey), durationMs: Date.now() - startedAt };
   } catch (error) {
     return {
       configured: true,
       ok: false,
       model,
       fingerprint: keyFingerprint(apiKey),
-      masked: maskKey(apiKey),
       durationMs: Date.now() - startedAt,
       detail: redact(error instanceof Error ? error.message : String(error), apiKey),
     };
@@ -410,6 +409,7 @@ export type RemoteTurnResult = {
   provider: string;
   taskType: TaskType;
   durationMs: number;
+  durationSeconds: number;
   apiKeyFingerprint?: string;
   apiIndex?: number;
   groundingSources?: Array<{ title?: string; uri?: string }>;
@@ -447,11 +447,15 @@ export async function executeRemoteChatTurn({
   const errors: string[] = [];
   let attempted = 0;
 
-  const finish = (result: { text: string; modelUsed: string; keySwitched: boolean; provider: string; apiKeyFingerprint?: string; apiIndex?: number; groundingSources?: Array<{ title?: string; uri?: string }> }): RemoteTurnResult => ({
-    ...result,
-    taskType: resolvedTask,
-    durationMs: Date.now() - turnStartedAt,
-  });
+  const finish = (result: { text: string; modelUsed: string; keySwitched: boolean; provider: string; apiKeyFingerprint?: string; apiIndex?: number; groundingSources?: Array<{ title?: string; uri?: string }> }): RemoteTurnResult => {
+    const durationMs = Date.now() - turnStartedAt;
+    return {
+      ...result,
+      taskType: resolvedTask,
+      durationMs,
+      durationSeconds: Math.round(durationMs / 10) / 100,
+    };
+  };
 
   // 1. OpenRouter: try each model of the task type in order.
   const openrouter = getOpenRouterConfig();
@@ -480,27 +484,31 @@ export async function executeRemoteChatTurn({
   }
 
   // 2. NVIDIA Build: text only. Never for images.
+  // reasoning: NVIDIA_API_KEY + NVIDIA_REASONING_MODEL. fast: NVIDIA_FAST_API_KEY (or NVIDIA_API_KEY) + NVIDIA_FAST_MODEL.
   const nvidia = getNvidiaConfig();
-  if (nvidia.apiKey && resolvedTask !== 'vision') {
+  if (resolvedTask !== 'vision') {
     const nvidiaModel = resolvedTask === 'fast' ? nvidia.fastModel : nvidia.reasoningModel;
-    attempted += 1;
-    try {
-      const result = await runOpenAICompatible({
-        config: {
-          name: 'NVIDIA',
-          baseUrl: nvidia.baseUrl,
-          apiKey: nvidia.apiKey,
-          model: nvidiaModel,
-          supportsVision: false,
-        },
-        messages,
-        systemInstruction,
-        mode,
-        disableThinking: resolvedTask === 'fast',
-      });
-      return finish({ ...result, apiKeyFingerprint: keyFingerprint(nvidia.apiKey) });
-    } catch (error) {
-      errors.push(error instanceof Error ? error.message : String(error));
+    const nvidiaKey = resolvedTask === 'fast' ? nvidia.fastApiKey : nvidia.apiKey;
+    if (nvidiaKey) {
+      attempted += 1;
+      try {
+        const result = await runOpenAICompatible({
+          config: {
+            name: 'NVIDIA',
+            baseUrl: nvidia.baseUrl,
+            apiKey: nvidiaKey,
+            model: nvidiaModel,
+            supportsVision: false,
+          },
+          messages,
+          systemInstruction,
+          mode,
+          disableThinking: resolvedTask === 'fast',
+        });
+        return finish({ ...result, apiKeyFingerprint: keyFingerprint(nvidiaKey) });
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
     }
   }
 

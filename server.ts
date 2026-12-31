@@ -53,6 +53,78 @@ const saveSessionRateLimit = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
 });
+// Basic per-IP limit for every API route.
+const apiRateLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 240,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Πάρα πολλά αιτήματα. Δοκίμασε ξανά σε λίγο.' },
+});
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
+// Checks image type and size before a request goes to a provider. Max 5MB per image.
+function validateChatAttachments(messages: unknown): string | null {
+  if (!Array.isArray(messages)) return null;
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue;
+    const entry = message as { attachment?: unknown; attachments?: unknown };
+    const attachments = [
+      ...(Array.isArray(entry.attachments) ? entry.attachments : []),
+      ...(entry.attachment ? [entry.attachment] : []),
+    ];
+    for (const raw of attachments) {
+      if (!raw || typeof raw !== 'object') return 'Μη έγκυρο συνημμένο.';
+      const attachment = raw as { mimeType?: unknown; dataBase64?: unknown };
+      const mimeType = typeof attachment.mimeType === 'string' ? attachment.mimeType.toLowerCase() : '';
+      if (!mimeType.startsWith('image/')) continue;
+      if (!ALLOWED_IMAGE_TYPES.has(mimeType)) {
+        return 'Μη υποστηριζόμενος τύπος εικόνας. Επιτρέπονται JPG, PNG, WEBP και GIF.';
+      }
+      const data = typeof attachment.dataBase64 === 'string' ? attachment.dataBase64.replace(/\s+/g, '') : '';
+      if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+        return 'Η εικόνα δεν είναι έγκυρη.';
+      }
+      const estimatedBytes = Math.floor((data.length * 3) / 4);
+      if (estimatedBytes > MAX_IMAGE_BYTES) {
+        return 'Η εικόνα είναι μεγαλύτερη από 5MB.';
+      }
+    }
+  }
+  return null;
+}
+
+// Keeps client error messages short, with no stack trace and no key values.
+function cleanErrorMessage(error: unknown, fallback = 'Σφάλμα κατά την επικοινωνία με το AI.'): string {
+  let message = error instanceof Error
+    ? error.message
+    : typeof error === 'string'
+      ? error
+      : fallback;
+  message = message
+    .split('\n')
+    .filter((line) => !/^\s+at\s/.test(line))
+    .join(' ')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .trim();
+  const secretNames = [
+    'OPENROUTER_API_KEY',
+    'NVIDIA_API_KEY',
+    'NVIDIA_FAST_API_KEY',
+    'SECONDARY_FALLBACK_KEY',
+    'GEMINI_API_KEY',
+    'ADMIN_API_TOKEN',
+  ];
+  const secrets = [
+    ...secretNames.map((name) => (process.env[name] || '').trim()),
+    ...(process.env.GEMINI_API_KEYS || '').split(',').map((item) => item.trim()),
+  ];
+  for (const secret of secrets) {
+    if (secret.length >= 6) message = message.split(secret).join('[REDACTED]');
+  }
+  return message.slice(0, 300) || fallback;
+}
 
 function hashToken(value: string): Buffer {
   return crypto.createHash('sha256').update(value, 'utf8').digest();
@@ -193,6 +265,7 @@ app.use(helmet({
   contentSecurityPolicy: false,
   crossOriginEmbedderPolicy: false,
 }));
+app.use('/api', apiRateLimit);
 
 function resetProviderUsage() {
   googleRequestsToday = 0;
@@ -413,6 +486,7 @@ app.get('/api/status', async (req, res) => {
       },
       usage: getProviderUsage(),
       google: getGeminiConfig(),
+      providers: getProviderStatus(),
       apiKeys: getGeminiKeyInfo().map(({ masked: _masked, ...safeKey }) => safeKey),
       model: getGeminiConfig().model,
     });
@@ -550,6 +624,10 @@ app.post('/api/chat/jobs', chatRateLimit, (req, res) => {
   if (messages.length > MAX_CHAT_MESSAGES) {
     return res.status(400).json({ error: `Πάρα πολλά μηνύματα στο αίτημα (μέγιστο ${MAX_CHAT_MESSAGES}).` });
   }
+  const attachmentError = validateChatAttachments(messages);
+  if (attachmentError) {
+    return res.status(400).json({ error: attachmentError });
+  }
 
   removeExpiredChatJobs();
   const activeJobs = [...chatJobs.values()].filter((job) => job.status === 'pending').length;
@@ -580,8 +658,8 @@ app.post('/api/chat/jobs', chatRateLimit, (req, res) => {
       job.completedAt = Date.now();
       job.status = 'completed';
     } catch (error: unknown) {
-      console.error('Chat job execution error:', error);
-      const errorMessage = error instanceof Error ? error.message : 'Error communicating with AI engine';
+      console.error('Chat job execution error:', cleanErrorMessage(error));
+      const errorMessage = cleanErrorMessage(error);
       job.error = errorMessage.startsWith('Όλα τα Google API keys απέτυχαν')
         ? 'Όλα τα API keys δοκιμάστηκαν και είναι προσωρινά μη διαθέσιμα λόγω ορίου ή φόρτου. Δοκίμασε ξανά σε λίγο.'
         : errorMessage;
@@ -616,6 +694,10 @@ app.post('/api/chat', chatRateLimit, async (req, res) => {
     if (messages.length > MAX_CHAT_MESSAGES) {
       return res.status(400).json({ error: `Πάρα πολλά μηνύματα στο αίτημα (μέγιστο ${MAX_CHAT_MESSAGES}).` });
     }
+    const attachmentError = validateChatAttachments(messages);
+    if (attachmentError) {
+      return res.status(400).json({ error: attachmentError });
+    }
 
     const result = await executeSelectedChatTurn({
       messages,
@@ -628,17 +710,19 @@ app.post('/api/chat', chatRateLimit, async (req, res) => {
       taskType: parseTaskType(taskType),
     });
     if (result.keySwitched) resetProviderUsage();
+    const meta = result as { provider?: string; taskType?: string; durationMs?: number; durationSeconds?: number };
+    if (meta.provider) console.log(`[providers] ${meta.provider} • ${result.modelUsed} • ${meta.taskType} • ${meta.durationSeconds}s (${meta.durationMs} ms)`);
 
     res.json(result);
   } catch (error: any) {
-    console.error('Chat execution error:', error);
-    if (error.message?.startsWith('Όλα τα Google API keys απέτυχαν')) {
+    console.error('Chat execution error:', cleanErrorMessage(error));
+    if (error instanceof Error && error.message?.startsWith('Όλα τα Google API keys απέτυχαν')) {
       return res.status(503).json({
         error: 'Όλα τα API keys δοκιμάστηκαν και είναι προσωρινά μη διαθέσιμα λόγω ορίου ή φόρτου. Δοκίμασε ξανά σε λίγο.',
       });
     }
     res.status(500).json({
-      error: error.message || 'Error communicating with AI engine',
+      error: cleanErrorMessage(error, 'Σφάλμα κατά την επικοινωνία με το AI.'),
     });
   }
 });
@@ -837,6 +921,19 @@ app.patch('/api/sessions/:filename', requireLocalOrAdmin, (req, res) => {
     console.error('Rename session error:', error);
     res.status(500).json({ error: error.message || 'Αποτυχία μετονομασίας αρχείου.' });
   }
+});
+
+// Clean error handler for API requests: no stack traces, no key values.
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(err);
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Το αίτημα είναι πολύ μεγάλο (μέγιστο 50MB).' });
+  }
+  if (err instanceof SyntaxError) {
+    return res.status(400).json({ error: 'Μη έγκυρο JSON στο αίτημα.' });
+  }
+  console.error('API error:', cleanErrorMessage(err, 'Σφάλμα διακομιστή.'));
+  return res.status(500).json({ error: 'Παρουσιάστηκε σφάλμα στο σύστημα. Δοκίμασε ξανά.' });
 });
 
 // ---------------------------------------------------------
