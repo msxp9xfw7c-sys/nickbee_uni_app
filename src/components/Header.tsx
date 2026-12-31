@@ -332,6 +332,13 @@ export const Header: React.FC<HeaderProps> = ({
                         })()}
                   </div>
                 )}
+                {status?.vaultLock?.exists && !status.vaultLock.unlocked && (
+                  <div className="px-2 pb-2 mb-2 text-[10px] text-amber-300/80 leading-tight border-b border-white/10">
+                    {lang === 'el'
+                      ? 'Το Vault είναι κλειδωμένο. Άνοιξε το Vault και βάλε τον κωδικό σου για να δουν τα κλειδιά.'
+                      : 'The Vault is locked. Open the Vault and enter your password so the keys can load.'}
+                  </div>
+                )}
                 {routingRows.length > 0 && (
                   <section>
                     <div className="text-[10px] font-bold text-slate-400 px-2 py-1 uppercase tracking-wider border-b border-white/10 mb-1 flex items-center justify-between">

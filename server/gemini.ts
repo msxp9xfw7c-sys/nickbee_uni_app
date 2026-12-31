@@ -1,7 +1,5 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
-import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH } from './fernet';
+import { isSecureVaultUnlocked, readSecureVault, writeSecureVault } from './secure-vault';
 import { getEnv } from './env';
 
 export interface MultimodalAttachment {
@@ -38,7 +36,6 @@ const VALID_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemin
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
-const GEMINI_KEYS_FILE = path.join(VAULT_DIR_PATH, 'gemini-keys.enc');
 
 function waitForRetry(attempt: number): Promise<void> {
   const delayMs = Math.min(800 * 2 ** attempt, 2500) + Math.random() * 250;
@@ -157,16 +154,16 @@ function environmentKeyRecords(): GeminiKeyRecord[] {
 function getGeminiKeyRecords(): GeminiKeyRecord[] {
   const keys: GeminiKeyRecord[] = [];
   let hasStoredPool = false;
-  if (fs.existsSync(GEMINI_KEYS_FILE) && fs.existsSync(KEY_FILE_PATH)) {
+  // Stored keys live in the passphrase-protected vault and are read only while it is unlocked.
+  if (isSecureVaultUnlocked()) {
     try {
-      const cipher = new FernetCipher(fs.readFileSync(KEY_FILE_PATH, 'utf8'));
-      const stored = JSON.parse(cipher.decrypt(fs.readFileSync(GEMINI_KEYS_FILE, 'utf8'))) as unknown;
-      if (Array.isArray(stored)) {
+      const stored = readSecureVault().geminiKeys;
+      if (Array.isArray(stored) && stored.length > 0) {
         hasStoredPool = true;
         keys.push(...stored.map((item, index) => normalizeRecord(item, index)).filter((item): item is GeminiKeyRecord => Boolean(item)));
       }
     } catch {
-      // Ignore a missing or unreadable optional key pool.
+      // Ignore an unreadable optional key pool.
     }
   }
   const configuredRecords: GeminiKeyRecord[] = configuredKeys().map((key, index) => ({
@@ -236,12 +233,13 @@ function validateBaseUrl(rawUrl?: string): string {
 }
 
 function saveGeminiKeys(keys: GeminiKeyRecord[]) {
-  const cipher = new FernetCipher(fs.readFileSync(KEY_FILE_PATH, 'utf8'));
-  fs.writeFileSync(
-    GEMINI_KEYS_FILE,
-    cipher.encrypt(JSON.stringify(keys.filter((record) => !record.environmentOnly).map(({ environmentOnly, studyMode, fallback, ...record }) => record))),
-    { encoding: 'utf8', mode: 0o600 },
-  );
+  const stored = keys.filter((record) => !record.environmentOnly).map(({ environmentOnly, studyMode, fallback, ...record }) => record);
+  if (!isSecureVaultUnlocked()) {
+    // Background bookkeeping (like last-used time) is skipped while locked. User edits must unlock first.
+    if (stored.length > 0) throw new Error('Το Vault είναι κλειδωμένο. Ξεκλείδωσέ το με τον κωδικό σου πρώτα.');
+    return;
+  }
+  writeSecureVault({ ...readSecureVault(), geminiKeys: stored });
 }
 
 function keyFingerprint(key: string): string {

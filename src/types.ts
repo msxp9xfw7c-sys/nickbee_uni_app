@@ -81,6 +81,7 @@ export interface SystemStatus {
     foundConfigFiles?: string[];
     keys?: Record<string, boolean>;
   };
+  vaultLock?: { exists: boolean; unlocked: boolean };
   providers?: {
     gemini?: { configured: boolean };
     openrouter?: { configured: boolean; models?: Record<string, string[]> };

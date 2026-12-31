@@ -1,7 +1,5 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
-import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH, ensureKeyAndVault } from './fernet';
+import { isSecureVaultUnlocked, readSecureVault, writeSecureVault } from './secure-vault';
 import { getEnv } from './env';
 
 export type ProviderKeyName = 'openrouter' | 'nvidia' | 'nvidiaFast' | 'secondary';
@@ -14,32 +12,28 @@ export const PROVIDER_KEY_ENV: Record<ProviderKeyName, string> = {
   secondary: 'SECONDARY_FALLBACK_KEY',
 };
 
-const PROVIDER_KEYS_FILE = path.join(VAULT_DIR_PATH, 'provider-keys.enc');
-
 function isProviderKeyName(value: unknown): value is ProviderKeyName {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(PROVIDER_KEY_ENV, value);
 }
 
 function readStored(): Partial<Record<ProviderKeyName, string>> {
-  try {
-    if (!fs.existsSync(PROVIDER_KEYS_FILE) || !fs.existsSync(KEY_FILE_PATH)) return {};
-    const cipher = new FernetCipher(fs.readFileSync(KEY_FILE_PATH, 'utf8'));
-    const parsed = JSON.parse(cipher.decrypt(fs.readFileSync(PROVIDER_KEYS_FILE, 'utf8')));
-    if (!parsed || typeof parsed !== 'object') return {};
-    const result: Partial<Record<ProviderKeyName, string>> = {};
-    for (const name of Object.keys(PROVIDER_KEY_ENV) as ProviderKeyName[]) {
-      const value = (parsed as Record<string, unknown>)[name];
-      if (typeof value === 'string' && value.trim()) result[name] = value.trim();
-    }
-    return result;
-  } catch {
-    return {};
+  const stored = readSecureVault().providerKeys;
+  const result: Partial<Record<ProviderKeyName, string>> = {};
+  for (const name of Object.keys(PROVIDER_KEY_ENV) as ProviderKeyName[]) {
+    const value = stored[name];
+    if (typeof value === 'string' && value.trim()) result[name] = value.trim();
   }
+  return result;
 }
 
 function writeStored(keys: Partial<Record<ProviderKeyName, string>>) {
-  const { cipher } = ensureKeyAndVault();
-  fs.writeFileSync(PROVIDER_KEYS_FILE, cipher.encrypt(JSON.stringify(keys)), { encoding: 'utf8', mode: 0o600 });
+  const data = readSecureVault();
+  const providerKeys: Record<string, string> = {};
+  for (const name of Object.keys(PROVIDER_KEY_ENV) as ProviderKeyName[]) {
+    const value = keys[name];
+    if (typeof value === 'string' && value.trim()) providerKeys[name] = value.trim();
+  }
+  writeSecureVault({ ...data, providerKeys });
 }
 
 // A key from .env wins. A key saved in the app (encrypted in vault/) is used when .env has none.
@@ -72,6 +66,7 @@ export function setProviderKeyInfo(rawName: unknown, rawKey: unknown) {
   const key = typeof rawKey === 'string' ? rawKey.trim() : '';
   if (!key) throw new Error('Το κλειδί είναι υποχρεωτικό.');
   if (key.length > 500 || /\s/.test(key)) throw new Error('Μη έγκυρο κλειδί.');
+  if (!isSecureVaultUnlocked()) throw new Error('Το Vault είναι κλειδωμένο. Βάλε τον κωδικό Vault πρώτα.');
   const stored = readStored();
   stored[rawName] = key;
   writeStored(stored);
@@ -80,6 +75,7 @@ export function setProviderKeyInfo(rawName: unknown, rawKey: unknown) {
 
 export function clearProviderKeyInfo(rawName: unknown) {
   if (!isProviderKeyName(rawName)) throw new Error('Μη έγκυρο όνομα provider.');
+  if (!isSecureVaultUnlocked()) throw new Error('Το Vault είναι κλειδωμένο. Βάλε τον κωδικό Vault πρώτα.');
   const stored = readStored();
   delete stored[rawName];
   writeStored(stored);
