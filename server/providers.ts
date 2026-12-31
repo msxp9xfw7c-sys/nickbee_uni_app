@@ -229,7 +229,7 @@ async function runOpenAICompatible({
         messages: contents,
         temperature: 0.2,
         top_p: 0.9,
-        max_tokens: mode === 'whiteboard' || mode === 'quiz' ? 1600 : 900,
+        max_tokens: mode === 'whiteboard' || mode === 'quiz' ? 2600 : 900,
         stream: false,
         // Ask the provider to skip hidden thinking for quick answers when it is supported.
         ...(disableThinking && config.name === 'OpenRouter' ? { reasoning: { enabled: false } } : {}),

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   HelpCircle,
   Lightbulb,
   LocateFixed,
@@ -603,8 +605,8 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   const [completedSteps, setCompletedSteps] = useState<Set<number>>(() => new Set());
   const [isPlaying, setIsPlaying] = useState(steps.length > 0);
   const [isFinished, setIsFinished] = useState(false);
-  // Default OFF so the professor waits for student approval ("Το κατάλαβα →").
-  const [autoAdvance, setAutoAdvance] = useState(false);
+  // Steps flow automatically. The student can also move back and forward with the arrows.
+  const [autoAdvance, setAutoAdvance] = useState(true);
   const [speedMultiplier, setSpeedMultiplier] = useState<(typeof SPEED_OPTIONS)[number]>(1);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -689,7 +691,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     if (completedSteps.has(activeStepIndex)) {
       const phase = quizPhases[activeStepIndex] || 'initial';
       const hasQuiz = Boolean(activeStep?.checkQuestion?.question && Array.isArray(activeStep.checkQuestion.options));
-      if (hasQuiz && phase !== 'done') {
+      if (hasQuiz && phase !== 'done' && phase !== 'retry-tip') {
         setIsPlaying(false);
         return;
       }
@@ -861,6 +863,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
           ...prev,
           [stepIdx]: cq.retryQuestion ? 'retry-quiz' : 'retry-tip',
         }));
+        if (!cq.retryQuestion) setIsPlaying(true);
       }, 1800);
       quizTimersRef.current.push(t1, t2);
     }
@@ -931,12 +934,6 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     activeQuizPhase !== 'done' &&
     activeQuizPhase !== 'retry-tip',
   );
-  const waitingForStudentApproval =
-    completedSteps.has(activeStepIndex) &&
-    !isPlaying &&
-    !isFinished &&
-    activeStepIndex < steps.length - 1 &&
-    !activeHasPendingQuiz;
 
   const handleCanvasWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     if (event.ctrlKey || event.metaKey) {
@@ -1160,10 +1157,10 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
 
                       {/* Short warm professor explanation */}
                       {showExtras && showNote && (
-                        <p className={`mt-3 flex items-start gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-sm leading-6 ${palette.heading}`}>
+                        <div className={`mt-3 flex items-start gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-sm leading-6 ${palette.heading}`}>
                           <Lightbulb className="mt-1 size-4 shrink-0 text-amber-300" />
-                          <span className="text-slate-100/95">{cleanNote}</span>
-                        </p>
+                          <div className="min-w-0 text-slate-100/95"><MarkdownContent>{cleanNote}</MarkdownContent></div>
+                        </div>
                       )}
 
                       {/* Adaptive disappearing mini-quiz */}
@@ -1173,10 +1170,10 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                             <div
                               className={`rounded-xl border border-amber-400/35 bg-amber-950/20 p-3.5 ${phase === 'exiting-correct' || phase === 'exiting-wrong' ? 'animate-quiz-exit pointer-events-none' : ''}`}
                             >
-                              <p className="font-handwriting mb-2.5 text-sm font-bold text-amber-100">
+                              <div className="font-handwriting mb-2.5 text-sm font-bold text-amber-100">
                                 <span className="mr-1.5" aria-hidden="true">🎯</span>
-                                {cq.question}
-                              </p>
+                                <span><MarkdownContent>{cq.question}</MarkdownContent></span>
+                              </div>
                               <div className="grid gap-2 sm:grid-cols-2">
                                 {cq.options.map((option, optionIndex) => {
                                   const isCorrect = optionIndex === cq.correctIndex;
@@ -1200,17 +1197,19 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                                       <span className={`flex size-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-black ${ANSWER_BADGE_STYLES[optionIndex % ANSWER_BADGE_STYLES.length]}`}>
                                         {letter}
                                       </span>
-                                      <span className="font-handwriting text-sm">{option}</span>
+                                      <span className="font-handwriting min-w-0 text-sm"><MarkdownContent>{option}</MarkdownContent></span>
                                     </button>
                                   );
                                 })}
                               </div>
                               {initialAnswer !== undefined && (
-                                <p className={`mt-2.5 text-xs font-semibold leading-5 ${initialAnswer === cq.correctIndex ? 'text-emerald-200' : 'text-amber-200'}`}>
-                                  {initialAnswer === cq.correctIndex
-                                    ? `✓ ${cq.explanation || (lang === 'el' ? 'Μπράβο! Προχωράμε παρακάτω!' : 'Correct! Moving on!')}`
-                                    : (cq.explanation || (lang === 'el' ? 'Κανένα πρόβλημα, ας το δούμε αλλιώς!' : 'No worries, let us look at it another way!'))}
-                                </p>
+                                <div className={`mt-2.5 text-xs font-semibold leading-5 ${initialAnswer === cq.correctIndex ? 'text-emerald-200' : 'text-amber-200'}`}>
+                                  <MarkdownContent>
+                                    {initialAnswer === cq.correctIndex
+                                      ? `✓ ${cq.explanation || (lang === 'el' ? 'Μπράβο! Προχωράμε παρακάτω!' : 'Correct! Moving on!')}`
+                                      : (cq.explanation || (lang === 'el' ? 'Κανένα πρόβλημα, ας το δούμε αλλιώς!' : 'No worries, let us look at it another way!'))}
+                                  </MarkdownContent>
+                                </div>
                               )}
                             </div>
                           )}
@@ -1220,15 +1219,15 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                               className={`space-y-2.5 rounded-xl border border-sky-400/35 bg-sky-950/25 p-3.5 animate-[whiteboard-node-in_360ms_ease-out_both] ${phase === 'retry-exiting' ? 'animate-quiz-exit pointer-events-none' : ''}`}
                             >
                               {cq.retryExplanation && (
-                                <p className="font-handwriting flex items-start gap-2 rounded-lg bg-black/25 px-3 py-2 text-xs leading-5 text-sky-100">
+                                <div className="font-handwriting flex items-start gap-2 rounded-lg bg-black/25 px-3 py-2 text-xs leading-5 text-sky-100">
                                   <Lightbulb className="mt-0.5 size-3.5 shrink-0 text-amber-300" />
-                                  <span>{cq.retryExplanation}</span>
-                                </p>
+                                  <div className="min-w-0"><MarkdownContent>{cq.retryExplanation}</MarkdownContent></div>
+                                </div>
                               )}
-                              <p className="font-handwriting text-sm font-bold text-sky-100">
+                              <div className="font-handwriting text-sm font-bold text-sky-100">
                                 <span className="mr-1.5" aria-hidden="true">🤔</span>
-                                {cq.retryQuestion.question}
-                              </p>
+                                <span><MarkdownContent>{cq.retryQuestion.question}</MarkdownContent></span>
+                              </div>
                               <div className="grid gap-2 sm:grid-cols-2">
                                 {cq.retryQuestion.options.map((option, optionIndex) => {
                                   const isCorrect = optionIndex === cq.retryQuestion?.correctIndex;
@@ -1252,58 +1251,35 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                                       <span className={`flex size-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-black ${ANSWER_BADGE_STYLES[optionIndex % ANSWER_BADGE_STYLES.length]}`}>
                                         {letter}
                                       </span>
-                                      <span className="font-handwriting text-sm">{option}</span>
+                                      <span className="font-handwriting min-w-0 text-sm"><MarkdownContent>{option}</MarkdownContent></span>
                                     </button>
                                   );
                                 })}
                               </div>
                               {retryAnswer !== undefined && (
-                                <p className={`text-xs font-semibold leading-5 ${retryAnswer === cq.retryQuestion.correctIndex ? 'text-emerald-200' : 'text-amber-200'}`}>
-                                  {cq.retryQuestion.explanation || (lang === 'el' ? 'Ωραία, προχωράμε στο επόμενο βήμα!' : 'Great, moving to the next step!')}
-                                </p>
+                                <div className={`text-xs font-semibold leading-5 ${retryAnswer === cq.retryQuestion.correctIndex ? 'text-emerald-200' : 'text-amber-200'}`}>
+                                  <MarkdownContent>{cq.retryQuestion.explanation || (lang === 'el' ? 'Ωραία, προχωράμε στο επόμενο βήμα!' : 'Great, moving to the next step!')}</MarkdownContent>
+                                </div>
                               )}
                             </div>
                           )}
 
                           {phase === 'retry-tip' && (
                             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-400/35 bg-sky-950/25 p-3.5 animate-[whiteboard-node-in_360ms_ease-out_both]">
-                              <p className="font-handwriting flex min-w-0 flex-1 items-start gap-2 text-sm leading-6 text-sky-100">
+                              <div className="font-handwriting flex min-w-0 flex-1 items-start gap-2 text-sm leading-6 text-sky-100">
                                 <Lightbulb className="mt-1 size-4 shrink-0 text-amber-300" />
-                                <span>
-                                  {cq.retryExplanation || cq.explanation || (lang === 'el' ? 'Κράτα την ιδέα από το παραπάνω βήμα και προχωράμε μαζί!' : 'Keep the idea from the step above and let us continue!')}
-                                </span>
-                              </p>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setQuizPhases((prev) => ({ ...prev, [index]: 'done' }));
-                                  if (index < steps.length - 1 && index === revealedCount - 1) advanceToNextStep();
-                                  else if (index === steps.length - 1) setIsFinished(true);
-                                }}
-                                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 px-3 py-1.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30 cursor-pointer"
-                              >
-                                <Check className="size-3.5" />
-                                <span>{lang === 'el' ? 'Το κατάλαβα' : 'Got it'}</span>
-                              </button>
+                                <div className="min-w-0">
+                                  <MarkdownContent>
+                                    {cq.retryExplanation || cq.explanation || (lang === 'el' ? 'Κράτα την ιδέα από το παραπάνω βήμα και προχωράμε μαζί!' : 'Keep the idea from the step above and let us continue!')}
+                                  </MarkdownContent>
+                                </div>
+                              </div>
                             </div>
                           )}
                         </div>
                       )}
                     </WhiteboardRenderBoundary>
 
-                    {/* Student-approved "Got it → Next step" CTA right inside the active card */}
-                    {index === activeStepIndex && waitingForStudentApproval && (
-                      <div className="mt-4 flex justify-end border-t border-white/10 pt-3 animate-[whiteboard-node-in_300ms_ease-out_both]">
-                        <button
-                          type="button"
-                          onClick={advanceToNextStep}
-                          className="font-handwriting inline-flex items-center gap-2 rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-4 py-2 text-sm font-bold text-emerald-100 shadow-sm shadow-emerald-500/15 transition-all hover:scale-[1.02] hover:bg-emerald-500/30 cursor-pointer"
-                        >
-                          <Check className="size-4 text-emerald-300" />
-                          <span>{lang === 'el' ? 'Το κατάλαβα' : 'Got it'}</span>
-                        </button>
-                      </div>
-                    )}
                   </article>
                 );
               })}
@@ -1322,12 +1298,16 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                   { icon: '✏️', label: 'Παράδειγμα', prompt: 'Δώσε μου ένα συγκεκριμένο, λυμένο παράδειγμα πάνω σε αυτό.' },
                   { icon: '🎨', label: 'Σχέδιο', prompt: 'Φτιάξε μου ένα οπτικό διάγραμμα ή χημική δομή (molecule/reaction/diagram) που να το δείχνει καθαρά.' },
                   { icon: '🎯', label: 'Κουίζ', prompt: 'Κάνε μου ένα σύντομο διαδραστικό checkQuestion κουίζ με retryQuestion για να δω αν το κατάλαβα.' },
+                  { icon: '🟢', label: 'Πιο εύκολη άσκηση', prompt: 'Δώσε μου μια πιο εύκολη άσκηση πάνω σε αυτό το θέμα, με απλούστερα νούμερα, αναλυτικά βήματα και καθαρή λύση.', className: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-100 hover:border-emerald-300 hover:bg-emerald-500/25' },
+                  { icon: '🔴', label: 'Πιο δύσκολη άσκηση', prompt: 'Δώσε μου μια πιο δύσκολη άσκηση πάνω σε αυτό το θέμα, με περισσότερα βήματα και ένα δύσκολο σημείο, αναλυτικά λυμένη.', className: 'border-rose-400/50 bg-rose-500/15 text-rose-100 hover:border-rose-300 hover:bg-rose-500/25' },
                 ]
               : [
                   { icon: '💡', label: 'Simpler', prompt: 'Explain the last step much more simply with an everyday analogy.' },
                   { icon: '✏️', label: 'Example', prompt: 'Give me one concrete worked example on this.' },
                   { icon: '🎨', label: 'Visual', prompt: 'Draw a visual diagram or chemical structure (molecule/reaction/diagram) showing this clearly.' },
                   { icon: '🎯', label: 'Quiz', prompt: 'Ask me a short interactive checkQuestion quiz with retryQuestion to check understanding.' },
+                  { icon: '🟢', label: 'Easier exercise', prompt: 'Give me an easier exercise on this topic, with simpler numbers, clear steps and a full solution.', className: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-100 hover:border-emerald-300 hover:bg-emerald-500/25' },
+                  { icon: '🔴', label: 'Harder exercise', prompt: 'Give me a harder exercise on this topic, with more steps and a tricky part, fully solved.', className: 'border-rose-400/50 bg-rose-500/15 text-rose-100 hover:border-rose-300 hover:bg-rose-500/25' },
                 ]
             ).map((chip) => (
               <button
@@ -1335,7 +1315,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                 type="button"
                 disabled={isRefining}
                 onClick={() => void submitInsideBoard(chip.prompt)}
-                className="font-handwriting inline-flex items-center gap-1 rounded-full border border-white/15 bg-slate-950/70 px-2.5 py-1 text-[11px] font-bold text-slate-200 transition hover:border-amber-400/50 hover:bg-amber-400/10 hover:text-amber-100 disabled:opacity-40 cursor-pointer"
+                className={`font-handwriting inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold transition disabled:opacity-40 cursor-pointer ${'className' in chip && chip.className ? chip.className : 'border-white/15 bg-slate-950/70 text-slate-200 hover:border-amber-400/50 hover:bg-amber-400/10 hover:text-amber-100'}`}
               >
                 <span aria-hidden="true">{chip.icon}</span>
                 <span>{chip.label}</span>
@@ -1384,8 +1364,10 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
           <button type="button" onClick={() => setZoom((current) => Math.min(1.4, Number((current + 0.1).toFixed(2))))} className="rounded-lg border border-white/10 p-1.5 text-slate-300 hover:border-cyan-300/50 hover:text-white cursor-pointer" title={lang === 'el' ? 'Μεγέθυνση' : 'Zoom in'} aria-label={lang === 'el' ? 'Μεγέθυνση' : 'Zoom in'}><ZoomIn className="size-3.5" /></button>
         </div>
         <div className="flex items-center gap-2">
+          <button type="button" onClick={goPrevious} disabled={revealedCount <= 1} className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-slate-900/70 p-2 text-xs font-bold text-slate-200 hover:border-cyan-300/50 hover:text-white disabled:opacity-40 cursor-pointer" title={lang === 'el' ? 'Προηγούμενο βήμα' : 'Previous step'} aria-label={lang === 'el' ? 'Προηγούμενο βήμα' : 'Previous step'}><ChevronLeft className="size-4" /></button>
+          <span className="text-[11px] tabular-nums text-slate-300">{Math.min(revealedCount, steps.length)}/{steps.length}</span>
+          <button type="button" onClick={advanceToNextStep} disabled={isRefining || steps.length === 0 || revealedCount >= steps.length} className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-slate-900/70 p-2 text-xs font-bold text-slate-200 hover:border-cyan-300/50 hover:text-white disabled:opacity-40 cursor-pointer" title={lang === 'el' ? 'Επόμενο βήμα' : 'Next step'} aria-label={lang === 'el' ? 'Επόμενο βήμα' : 'Next step'}><ChevronRight className="size-4" /></button>
           <button type="button" onClick={handleNotUnderstood} disabled={isRefining || steps.length === 0} className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300/35 bg-rose-400/10 px-3.5 py-2 text-xs font-bold text-rose-100 hover:bg-rose-400/20 disabled:opacity-40 cursor-pointer"><HelpCircle className="size-3.5" />{lang === 'el' ? 'Δεν το κατάλαβα' : 'I did not understand'}</button>
-          <button type="button" onClick={advanceToNextStep} disabled={isRefining || steps.length === 0 || isFinished} className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/20 px-3.5 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer"><Check className="size-3.5" />{lang === 'el' ? 'Το κατάλαβα' : 'I understood'}</button>
         </div>
       </div>
     </section>
