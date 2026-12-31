@@ -45,7 +45,7 @@ function stripThinkingTags(text: string): string {
   return text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
 }
 
-function extractWhiteboardJsonText(rawText: string): string | null {
+export function extractWhiteboardJsonText(rawText: string): string | null {
   const text = stripThinkingTags(rawText);
   const candidates = [
     ...[...text.matchAll(/```(?:whiteboard|json)?[ \t]*\r?\n?([\s\S]*?)```/gi)].map((match) => match[1].trim()),
@@ -123,7 +123,7 @@ interface OllamaResponse {
   error?: unknown;
 }
 
-function extractQuizJsonText(text: string): string | null {
+export function extractQuizJsonText(text: string): string | null {
   const trimmed = text.trim();
   const candidates = [
     ...[...trimmed.matchAll(/```(?:quiz|json)?[ \t]*\r?\n?([\s\S]*?)```/gi)].map((match) => match[1]),

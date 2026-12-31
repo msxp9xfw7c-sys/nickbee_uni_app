@@ -11,6 +11,7 @@ import { createServer as createViteServer } from 'vite';
 import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH, ensureKeyAndVault } from './server/fernet';
 import { addGeminiKey, executeChatTurn, getGeminiConfig, getGeminiKeyInfo, removeGeminiKey, renameGeminiKey, revealGeminiKey, selectGeminiApi, updateGeminiKeyModel, type StudyMode } from './server/gemini';
 import { executeOllamaTurn } from './server/ollama';
+import { checkSecondaryFallback, executeRemoteChatTurn, getProviderStatus, type TaskType } from './server/providers';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -233,6 +234,7 @@ async function executeSelectedChatTurn({
   apiIndex,
   apiKeyId,
   mode,
+  taskType,
 }: {
   messages: Parameters<typeof executeChatTurn>[0]['messages'];
   model: string;
@@ -241,14 +243,28 @@ async function executeSelectedChatTurn({
   apiIndex?: number;
   apiKeyId?: string | null;
   mode?: StudyMode;
+  taskType?: TaskType;
 }) {
   const selectedModel = model.trim().toLowerCase();
   if (selectedModel.startsWith('ollama:')) {
     return executeOllamaTurn({ messages, model: selectedModel, useSearchGrounding, systemInstruction, mode });
   }
 
-  registerGoogleRequest();
-  return executeChatTurn({ messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId, mode });
+  return executeRemoteChatTurn({
+    messages,
+    model,
+    useSearchGrounding,
+    systemInstruction,
+    apiIndex,
+    apiKeyId,
+    mode,
+    taskType,
+    beforeGemini: registerGoogleRequest,
+  });
+}
+
+function parseTaskType(value: unknown): TaskType | undefined {
+  return value === 'vision' || value === 'reasoning' || value === 'fast' ? value : undefined;
 }
 
 function removeExpiredChatJobs() {
@@ -313,6 +329,8 @@ app.post('/api/tts', ttsRateLimit, async (req, res) => {
 
 // Ensure key file and vault directory exist on startup
 ensureKeyAndVault();
+// Log which providers exist. The keys stay masked (short mask and hash only).
+console.log('[providers]', JSON.stringify(getProviderStatus()));
 
 // ---------------------------------------------------------
 // Connectivity check helper (non-blocking with fast fallback)
@@ -375,6 +393,7 @@ app.get('/api/status', async (req, res) => {
       },
       usage: getProviderUsage(),
       google,
+      providers: getProviderStatus(),
       apiKeys: getGeminiKeyInfo().map(({ masked: _masked, ...safeKey }) => safeKey),
       model: google.model,
     });
@@ -517,8 +536,13 @@ app.post('/api/key/generate', requireLocalOrAdmin, (req, res) => {
 // ---------------------------------------------------------
 // 2. Chat & Multimodal Execution API
 // ---------------------------------------------------------
+app.get('/api/providers/health', requireLocalOrAdmin, async (req, res) => {
+  const secondary = await checkSecondaryFallback();
+  res.json({ providers: getProviderStatus(), secondaryFallbackTest: secondary });
+});
+
 app.post('/api/chat/jobs', chatRateLimit, (req, res) => {
-  const { messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId, mode } = req.body;
+  const { messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId, mode, taskType } = req.body;
 
   if (!messages || !Array.isArray(messages) || messages.length === 0) {
     return res.status(400).json({ error: 'Messages array is required' });
@@ -547,8 +571,11 @@ app.post('/api/chat/jobs', chatRateLimit, (req, res) => {
         apiIndex,
         apiKeyId,
         mode: mode as StudyMode,
+        taskType: parseTaskType(taskType),
       });
       if (result.keySwitched) resetProviderUsage();
+      const meta = result as { provider?: string; taskType?: string; durationMs?: number };
+      if (meta.provider) console.log(`[providers] ${meta.provider} • ${result.modelUsed} • ${meta.taskType} • ${meta.durationMs} ms`);
       job.result = result;
       job.completedAt = Date.now();
       job.status = 'completed';
@@ -581,7 +608,7 @@ app.get('/api/chat/jobs/:jobId', (req, res) => {
 
 app.post('/api/chat', chatRateLimit, async (req, res) => {
   try {
-    const { messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId, mode } = req.body;
+    const { messages, model, useSearchGrounding, systemInstruction, apiIndex, apiKeyId, mode, taskType } = req.body;
 
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({ error: 'Messages array is required' });
@@ -598,6 +625,7 @@ app.post('/api/chat', chatRateLimit, async (req, res) => {
       apiIndex,
       apiKeyId,
       mode: mode as StudyMode,
+      taskType: parseTaskType(taskType),
     });
     if (result.keySwitched) resetProviderUsage();
 
