@@ -48,8 +48,9 @@ const INTERACTIVE_WHITEBOARD_INSTRUCTION = `
 Φτιάξε 4–6 βήματα διάλεξης και επέστρεψε ΜΟΝΟ ένα έγκυρο JSON αντικείμενο (χωρίς markdown fences ή άλλο κείμενο):
 {"title":"Τίτλος","steps":[{"label":"Κεντρική Ιδέα","board":"...","note":"...","highlights":[{"text":"...","color":"amber"}],"visual":{"type":"none"},"checkQuestion":{"question":"...","options":["...","..."],"correctIndex":0,"explanation":"...","retryExplanation":"...","retryQuestion":{"question":"...","options":["...","..."],"correctIndex":0,"explanation":"..."}}}]}
 - Σειρά: 1. Κεντρική Ιδέα, 2. Δομή / Τύπος (με visual), 3-4. Βήμα-Βήμα / Αντίδραση, 5. Παράδειγμα / Σύνοψη.
-- board: σύντομες σημειώσεις/τύποι με Unicode (Δ, π, ², √, ·, ≠, ≤, ≥, ημ, συν, εφ, x₁, x₂, →, =, ≡), χωρίς LaTeX/backslashes.
-- visual.type: none | molecule (atoms με id, element, x, y & bonds με from, to, order 1|2|3) | reaction (reactants, products, condition, note) | triangle | bars | diagram.
+- board: σύντομες σημειώσεις/τύποι με LaTeX σε $...$ (π.χ. $\\frac{1}{2}$, $\\sqrt{x}$, $x^{2}$, $H_{2}O$), χωρίς κάθετο / για διαίρεση.
+- visual.type: none | molecule (atoms με id, element, x, y & bonds με from, to, order 1|2|3) | reaction (reactants, products, condition, note) | triangle | bars | diagram. Κάθε βήμα έχει visual, τουλάχιστον ένα βήμα με σχέδιο.
+- Όταν ζητείται άσκηση: άσκηση τύπου Τράπεζας Θεμάτων Πανελλαδικών με 3-4 υποερωτήματα (α), (β), (γ), (δ) και ένα βήμα λύσης για κάθε υποερώτημα.
 - Βάλε 1-2 σύντομα checkQuestion (με retryQuestion/retryExplanation αν ο μαθητής κάνει λάθος).
 - Μην επινοείς δεδομένα. Χρησιμοποίησε απλή ελληνική εξήγηση.`;
 

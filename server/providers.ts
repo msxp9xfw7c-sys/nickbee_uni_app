@@ -9,7 +9,7 @@ const PROVIDER_TIMEOUT_MS = 45_000;
 // HTTP statuses that must trigger the next provider (quota, missing model, bad gateway, busy, timeout).
 const FAILOVER_STATUSES = new Set([401, 403, 404, 408, 429, 502, 503, 504]);
 
-export type TaskType = 'vision' | 'reasoning' | 'fast';
+export type TaskType = 'vision' | 'reasoning' | 'quiz' | 'fast';
 
 export class ProviderError extends Error {
   readonly failover: boolean;
@@ -84,6 +84,11 @@ export function getOpenRouterConfig(): { apiKey: string; baseUrl: string; models
         'prime-intellect/intellect-4:free',
         'openrouter/free',
       ]),
+      quiz: readList('OPENROUTER_QUIZ_MODELS', [
+        'nvidia/nemotron-3.5-lightning:free',
+        'google/gemma-4-26b-a4b-it:free',
+        'openrouter/free',
+      ]),
       fast: readList('OPENROUTER_FAST_MODELS', [
         'nvidia/nemotron-3.5-lightning:free',
         'google/gemma-4-26b-a4b-it:free',
@@ -132,20 +137,169 @@ function containsImage(messages: ChatMessage[]): boolean {
   });
 }
 
-const FAST_ACTION_PATTERN = /(πιο απλ|απλούστερ|simpler|παράδειγμα|example|κουίζ|quiz)/iu;
+const QUIZ_PATTERN = /(κουίζ|quiz|ερωτήσεις πολλαπλής|πολλαπλής επιλογής|τεστ|διαγώνισμα)/iu;
+const REASONING_PATTERN = /(άσκηση|ασκηση|υποερώτημ|τράπεζα θεμάτων|τραπεζα θεματων|πανελλαδικ|απόδειξ|αποδειξ|απόδειξε|αποδειξε|λύσε|λυσε|εξίσωσ|εξισωσ|ολοκλήρωμ|παράγωγ|φυσική|φυσικη|χημεία|χημεια|μαθηματικ|βήμα[- ]βήμα|λύση|λυση)/iu;
 
 /**
  * Chooses the task type for routing.
- * vision: the request has an image. reasoning: math/physics or the study board. fast: everything else and the quick buttons.
+ * reasoning: the study board, math/physics and complex exercises -> heavy models.
+ * quiz: quizzes -> light, calm models.
+ * vision: a direct image request (the photo pipeline normally extracts text first).
+ * fast: everything else and the quick buttons.
  */
 export function classifyTaskType({ messages, mode = 'general' }: { messages: ChatMessage[]; mode?: StudyMode }): TaskType {
-  if (containsImage(messages)) return 'vision';
+  if (mode === 'whiteboard' || mode === 'math_physics') return 'reasoning';
+  if (mode === 'quiz') return 'quiz';
   if (mode === 'vision') return 'vision';
-  if (mode === 'quiz') return 'fast';
-  if (mode === 'math_physics' || mode === 'whiteboard') return 'reasoning';
+  if (mode === 'code') return 'reasoning';
+  if (containsImage(messages)) return 'vision';
   const lastUserText = [...messages].reverse().find((message) => message.role === 'user')?.text || '';
-  if (FAST_ACTION_PATTERN.test(lastUserText)) return 'fast';
+  if (QUIZ_PATTERN.test(lastUserText)) return 'quiz';
+  if (REASONING_PATTERN.test(lastUserText)) return 'reasoning';
   return 'fast';
+}
+
+interface VisionExtractionResult {
+  text: string;
+  provider: string;
+  modelUsed: string;
+  keySwitched: boolean;
+  apiKeyFingerprint?: string;
+  apiIndex?: number;
+  groundingSources?: Array<{ title?: string; uri?: string }>;
+}
+
+const VISION_EXTRACTION_INSTRUCTION = `Είσαι ο αναγνώστης εικόνων του nickbee. Δούλεψε μόνο ως μάτι: διάβασε την εικόνα και μετέγραψέ την με ακρίβεια στα ελληνικά.
+Κανόνες:
+- Γράψε ΟΛΟ το κείμενο της εικόνας (εκφώνηση, δεδομένα, πίνακες, σχήματα, συντεταγμένες, μονάδες, αρίθμηση υποερωτημάτων) λέξη προς λέξη.
+- Γράψε τύπους και μαθηματικά με LaTeX μέσα σε $...$ (π.χ. $\\frac{1}{2}$, $\\sqrt{x}$, $x^{2}$, $H_{2}O$).
+- Περίγραψε σύντομα κάθε σχήμα, διάγραμμα ή γραφική παράσταση και τι δείχνει.
+- ΜΗΝ λύνεις την άσκηση. ΜΗΝ προσθέτεις δικά σου δεδομένα. Αν κάτι δεν διακρίνεται, γράψε [δεν διακρίνεται].
+- Χωρίς σχόλια ή προλόγους. Μόνο τα δεδομένα της εικόνας.`;
+
+/** Stage 1 of the photo pipeline: a vision model reads the image and returns clean text data. */
+async function extractImageData({
+  messages,
+  model,
+  apiIndex,
+  apiKeyId,
+  beforeGemini,
+}: {
+  messages: ChatMessage[];
+  model: string;
+  apiIndex?: number;
+  apiKeyId?: string | null;
+  beforeGemini?: () => void;
+}): Promise<VisionExtractionResult> {
+  const errors: string[] = [];
+
+  const openrouter = getOpenRouterConfig();
+  if (openrouter.apiKey) {
+    for (const candidateModel of openrouter.models.vision) {
+      try {
+        const result = await runOpenAICompatible({
+          config: {
+            name: 'OpenRouter',
+            baseUrl: openrouter.baseUrl,
+            apiKey: openrouter.apiKey,
+            model: candidateModel,
+            supportsVision: true,
+          },
+          messages,
+          systemInstruction: VISION_EXTRACTION_INSTRUCTION,
+          mode: 'vision',
+        });
+        return {
+          text: result.text,
+          provider: 'OpenRouter',
+          modelUsed: result.modelUsed,
+          keySwitched: false,
+          apiKeyFingerprint: keyFingerprint(openrouter.apiKey),
+        };
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
+
+  if (getGeminiConfig().configured) {
+    try {
+      beforeGemini?.();
+      const result = await executeChatTurn({
+        messages,
+        systemInstruction: VISION_EXTRACTION_INSTRUCTION,
+        model,
+        useSearchGrounding: false,
+        apiIndex,
+        apiKeyId,
+        mode: 'vision',
+      });
+      return {
+        text: result.text,
+        provider: 'Google Gemini',
+        modelUsed: result.modelUsed,
+        keySwitched: result.keySwitched,
+        apiKeyFingerprint: result.apiKeyFingerprint,
+        apiIndex: result.apiIndex,
+        groundingSources: result.groundingSources,
+      };
+    } catch (error) {
+      errors.push(`Gemini: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  const secondary = getSecondaryFallbackConfig();
+  if (secondary.apiKey) {
+    try {
+      const text = await runGeminiWithKey({
+        apiKey: secondary.apiKey,
+        model: secondary.model,
+        messages,
+        systemInstruction: VISION_EXTRACTION_INSTRUCTION,
+        mode: 'vision',
+      });
+      return {
+        text,
+        provider: 'SECONDARY_FALLBACK',
+        modelUsed: `secondary:${secondary.model}`,
+        keySwitched: false,
+        apiKeyFingerprint: keyFingerprint(secondary.apiKey),
+      };
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  throw new ProviderError(
+    `Δεν βρέθηκε μοντέλο που να διαβάζει εικόνες. ${errors.join(' | ')}`.trim(),
+    false,
+  );
+}
+
+/** Removes the image from the messages and adds the extracted text instead. */
+function replaceImagesWithExtractedText(messages: ChatMessage[], extractedText: string): ChatMessage[] {
+  return messages.map((message) => {
+    if (!message) return message;
+    const attachments = [
+      ...(message.attachments || []),
+      ...(message.attachment ? [message.attachment] : []),
+    ];
+    const hasImage = attachments.some((item) => item.mimeType.startsWith('image/') && item.dataBase64);
+    if (!hasImage) return message;
+    const clean: ChatMessage = { ...message };
+    delete clean.attachment;
+    if (clean.attachments) {
+      const rest = clean.attachments.filter((item) => !item.mimeType.startsWith('image/'));
+      if (rest.length > 0) clean.attachments = rest;
+      else delete clean.attachments;
+    }
+    const ownText = message.text?.trim() || '';
+    const extracted = extractedText.trim();
+    if (extracted && !ownText.includes(extracted)) {
+      clean.text = `${ownText}\n\n[Δεδομένα από τη φωτογραφία]:\n${extracted}`.trim();
+    }
+    return clean;
+  });
 }
 
 type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
@@ -444,8 +598,19 @@ export async function executeManualChatTurn({
   const turnStartedAt = Date.now();
   const parsed = parseManualModel(modelId);
   if (!parsed) throw new ProviderError('Μη έγκυρη επιλογή μοντέλου.', false);
-  const hasImages = containsImage(messages);
-  const resolvedTask: TaskType = classifyTaskType({ messages, mode });
+  // Photo pipeline: the vision model reads the image first, then the chosen model works on the text.
+  let routedMessages = messages;
+  if (containsImage(messages)) {
+    try {
+      const extraction = await extractImageData({ messages, model: parsed.model, apiIndex, apiKeyId, beforeGemini });
+      routedMessages = replaceImagesWithExtractedText(messages, extraction.text);
+    } catch (error) {
+      // The chosen model can still read the image itself if it supports vision.
+      if (parsed.provider === 'nvidia') throw error;
+    }
+  }
+  const routedHasImages = containsImage(routedMessages);
+  const resolvedTask: TaskType = classifyTaskType({ messages: routedMessages, mode });
 
   const finish = (result: { text: string; modelUsed: string; keySwitched: boolean; provider: string; apiKeyFingerprint?: string; apiIndex?: number; groundingSources?: Array<{ title?: string; uri?: string }> }): RemoteTurnResult => {
     const durationMs = Date.now() - turnStartedAt;
@@ -466,7 +631,7 @@ export async function executeManualChatTurn({
           model: parsed.model,
           supportsVision: true,
         },
-        messages,
+        messages: routedMessages,
         systemInstruction,
         mode,
       });
@@ -479,7 +644,7 @@ export async function executeManualChatTurn({
       if (!key) {
         throw new ProviderError('Το NVIDIA Build δεν έχει κλειδί. Βάλε NVIDIA_API_KEY στο .env.', false);
       }
-      if (hasImages) {
+      if (routedHasImages) {
         throw new ProviderError('Το NVIDIA Build δεν διαβάζει εικόνες. Επίλεξε μοντέλο OpenRouter ή Gemini για εικόνες.', false);
       }
       const result = await runOpenAICompatible({
@@ -490,10 +655,10 @@ export async function executeManualChatTurn({
           model: parsed.model,
           supportsVision: false,
         },
-        messages,
+        messages: routedMessages,
         systemInstruction,
         mode,
-        disableThinking: resolvedTask === 'fast',
+        disableThinking: resolvedTask === 'fast' || resolvedTask === 'quiz',
       });
       return finish({ ...result, apiKeyFingerprint: keyFingerprint(key) });
     }
@@ -504,7 +669,7 @@ export async function executeManualChatTurn({
       }
       beforeGemini?.();
       const result = await executeChatTurn({
-        messages,
+        messages: routedMessages,
         systemInstruction,
         model: parsed.model,
         modelOverride: parsed.model,
@@ -531,7 +696,7 @@ export async function executeManualChatTurn({
     const rawText = await runGeminiWithKey({
       apiKey: secondary.apiKey,
       model: parsed.model,
-      messages,
+      messages: routedMessages,
       systemInstruction,
       mode,
     });
@@ -598,10 +763,19 @@ export async function executeRemoteChatTurn({
   beforeGemini?: () => void;
 }): Promise<RemoteTurnResult> {
   const turnStartedAt = Date.now();
-  const resolvedTask: TaskType = taskType || classifyTaskType({ messages, mode });
-  const hasImages = containsImage(messages);
   const errors: string[] = [];
   let attempted = 0;
+
+  // Stage 1 (photo pipeline): a vision model reads the image and returns text data.
+  // Stage 2: a text model works on that data: heavy model for the board/math, light model for quiz/chat.
+  let routedMessages = messages;
+  if (containsImage(messages)) {
+    const extraction = await extractImageData({ messages, model, apiIndex, apiKeyId, beforeGemini });
+    routedMessages = replaceImagesWithExtractedText(messages, extraction.text);
+  }
+
+  const resolvedTask: TaskType = taskType || classifyTaskType({ messages: routedMessages, mode });
+  const hasImages = containsImage(routedMessages);
 
   const finish = (result: { text: string; modelUsed: string; keySwitched: boolean; provider: string; apiKeyFingerprint?: string; apiIndex?: number; groundingSources?: Array<{ title?: string; uri?: string }> }): RemoteTurnResult => {
     const durationMs = Date.now() - turnStartedAt;
@@ -627,10 +801,10 @@ export async function executeRemoteChatTurn({
             model: candidateModel,
             supportsVision: resolvedTask === 'vision',
           },
-          messages,
+          messages: routedMessages,
           systemInstruction,
           mode,
-          disableThinking: resolvedTask === 'fast',
+          disableThinking: resolvedTask === 'fast' || resolvedTask === 'quiz',
         });
         return finish({ ...result, apiKeyFingerprint: keyFingerprint(openrouter.apiKey) });
       } catch (error) {
@@ -640,11 +814,12 @@ export async function executeRemoteChatTurn({
   }
 
   // 2. NVIDIA Build: text only. Never for images.
-  // reasoning: NVIDIA_API_KEY + NVIDIA_REASONING_MODEL. fast: NVIDIA_FAST_API_KEY (or NVIDIA_API_KEY) + NVIDIA_FAST_MODEL.
+  // reasoning: NVIDIA_API_KEY + NVIDIA_REASONING_MODEL (heavy). quiz/fast: NVIDIA_FAST_API_KEY + NVIDIA_FAST_MODEL (light).
   const nvidia = getNvidiaConfig();
   if (resolvedTask !== 'vision') {
-    const nvidiaModel = resolvedTask === 'fast' ? nvidia.fastModel : nvidia.reasoningModel;
-    const nvidiaKey = resolvedTask === 'fast' ? nvidia.fastApiKey : nvidia.apiKey;
+    const heavyTask = resolvedTask === 'reasoning';
+    const nvidiaModel = heavyTask ? nvidia.reasoningModel : nvidia.fastModel;
+    const nvidiaKey = heavyTask ? nvidia.apiKey : nvidia.fastApiKey;
     if (nvidiaKey) {
       attempted += 1;
       try {
@@ -656,10 +831,10 @@ export async function executeRemoteChatTurn({
             model: nvidiaModel,
             supportsVision: false,
           },
-          messages,
+          messages: routedMessages,
           systemInstruction,
           mode,
-          disableThinking: resolvedTask === 'fast',
+          disableThinking: resolvedTask === 'fast' || resolvedTask === 'quiz',
         });
         return finish({ ...result, apiKeyFingerprint: keyFingerprint(nvidiaKey) });
       } catch (error) {
@@ -674,7 +849,7 @@ export async function executeRemoteChatTurn({
     try {
       beforeGemini?.();
       const result = await executeChatTurn({
-        messages,
+        messages: routedMessages,
         systemInstruction,
         model,
         useSearchGrounding,
@@ -704,7 +879,7 @@ export async function executeRemoteChatTurn({
       const rawText = await runGeminiWithKey({
         apiKey: secondary.apiKey,
         model: secondary.model,
-        messages,
+        messages: routedMessages,
         systemInstruction,
         mode,
       });

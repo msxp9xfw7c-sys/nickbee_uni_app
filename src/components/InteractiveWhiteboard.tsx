@@ -31,16 +31,39 @@ interface InteractiveWhiteboardProps {
   isActive?: boolean;
   onActiveStepChange?: (step: InteractiveWhiteboardStep, index: number) => void;
   onAskInsideBoard?: (prompt: string) => Promise<string>;
+  persistKey?: string;
 }
 
 type QuizPhase =
   | 'initial'
   | 'exiting-correct'
   | 'exiting-wrong'
+  | 'writing-answer'
   | 'retry-quiz'
   | 'retry-tip'
   | 'retry-exiting'
+  | 'writing-retry'
   | 'done';
+
+interface QuizWriteState {
+  stepIdx: number;
+  text: string;
+  visible: number;
+  active: boolean;
+  nextPhase: QuizPhase;
+}
+
+interface SavedWhiteboardState {
+  signature: string;
+  revealedCount: number;
+  completed: number[];
+  typedCount: number;
+  quizPhases: Record<number, QuizPhase>;
+  quizAnswers: Record<number, number>;
+  retryAnswers: Record<number, number>;
+  quizWrite: QuizWriteState | null;
+  isFinished: boolean;
+}
 
 const SPEED_OPTIONS = [0.6, 1, 1.5] as const;
 
@@ -585,6 +608,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   isActive = true,
   onActiveStepChange,
   onAskInsideBoard,
+  persistKey,
 }) => {
   const initialSteps = useMemo(
     () => Array.isArray(board?.steps)
@@ -592,21 +616,38 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
       : [],
     [board?.steps],
   );
+  const boardTitle = typeof board?.title === 'string' && board.title.trim() ? board.title : (lang === 'el' ? 'Μάθημα' : 'Lesson');
+  const fallbackStepText = lang === 'el' ? 'Δεν υπάρχουν αρκετά στοιχεία για αυτό το βήμα.' : 'Not enough info for this step.';
+  const initialSignature = `${boardTitle}::${initialSteps
+    .map((step) => `${cleanBoardText(step.board)}~${cleanBoardText(step.note || step.speech || '')}~${step.checkQuestion?.question ?? ''}`)
+    .join('|')}`;
+  const storageKey = persistKey ? `nickbee-whiteboard-state:${persistKey}` : '';
+  const savedState = useMemo<SavedWhiteboardState | null>(() => {
+    if (!storageKey) return null;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as SavedWhiteboardState;
+      return parsed && parsed.signature === initialSignature ? parsed : null;
+    } catch {
+      return null;
+    }
+  }, [storageKey, initialSignature]);
+
   const [steps, setSteps] = useState<InteractiveWhiteboardStep[]>(initialSteps);
   const [boardInput, setBoardInput] = useState('');
   const [isRefining, setIsRefining] = useState(false);
   const [refineError, setRefineError] = useState('');
   const stepCount = Math.max(steps.length, 1);
-  const boardTitle = typeof board?.title === 'string' && board.title.trim() ? board.title : (lang === 'el' ? 'Μάθημα' : 'Lesson');
-  const fallbackStepText = lang === 'el' ? 'Δεν υπάρχουν αρκετά στοιχεία για αυτό το βήμα.' : 'Not enough info for this step.';
 
-  const [revealedCount, setRevealedCount] = useState(steps.length > 0 ? 1 : 0);
-  const [typedCount, setTypedCount] = useState(0);
-  const [completedSteps, setCompletedSteps] = useState<Set<number>>(() => new Set());
-  const [isPlaying, setIsPlaying] = useState(steps.length > 0);
-  const [isFinished, setIsFinished] = useState(false);
-  // Steps flow automatically. The student can also move back and forward with the arrows.
-  const [autoAdvance, setAutoAdvance] = useState(true);
+  const [revealedCount, setRevealedCount] = useState(() => (savedState
+    ? Math.min(Math.max(1, savedState.revealedCount), Math.max(1, initialSteps.length))
+    : (initialSteps.length > 0 ? 1 : 0)));
+  const [typedCount, setTypedCount] = useState(savedState ? savedState.typedCount : 0);
+  const [completedSteps, setCompletedSteps] = useState<Set<number>>(() => new Set(savedState?.completed || []));
+  const [isPlaying, setIsPlaying] = useState(initialSteps.length > 0 && !savedState);
+  const [isFinished, setIsFinished] = useState(savedState ? savedState.isFinished : false);
+  // The pen always writes. After each step it waits for the arrow; back replays the writing.
   const [speedMultiplier, setSpeedMultiplier] = useState<(typeof SPEED_OPTIONS)[number]>(1);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -615,9 +656,10 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Adaptive quiz state per step
-  const [quizPhases, setQuizPhases] = useState<Record<number, QuizPhase>>({});
-  const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
-  const [retryAnswers, setRetryAnswers] = useState<Record<number, number>>({});
+  const [quizPhases, setQuizPhases] = useState<Record<number, QuizPhase>>(savedState?.quizPhases || {});
+  const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>(savedState?.quizAnswers || {});
+  const [retryAnswers, setRetryAnswers] = useState<Record<number, number>>(savedState?.retryAnswers || {});
+  const [quizWrite, setQuizWrite] = useState<QuizWriteState | null>(savedState?.quizWrite || null);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const activeCardRef = useRef<HTMLElement | null>(null);
@@ -633,11 +675,10 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
 
   // Signature of the real content. A parent render or a poll builds a new board object,
   // but the text stays the same, so the typing must not restart.
-  const boardSignature = `${boardTitle}::${initialSteps
-    .map((step) => `${cleanBoardText(step.board)}~${cleanBoardText(step.note || step.speech || '')}~${step.checkQuestion?.question ?? ''}`)
-    .join('|')}`;
+  const boardSignature = initialSignature;
   // Last applied content. A new signature means the text really changed.
-  const appliedSignatureRef = useRef<string | null>(null);
+  // A restored board starts with its saved signature, so the typing does not restart.
+  const appliedSignatureRef = useRef<string | null>(savedState ? initialSignature : null);
 
   useEffect(() => {
     if (appliedSignatureRef.current === boardSignature) return;
@@ -683,7 +724,24 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     activeCardRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [activeStepIndex, isActive, revealedCount]);
 
-  // Smooth, realistic lecture-speed character writing (zero voice / zero stalls).
+  // Restored board: show the saved step complete and paused, so the pen does not rewrite old steps.
+  useEffect(() => {
+    if (!savedState) return;
+    const total = preparedSteps[activeStepIndex]?.tokens.length ?? 0;
+    setCompletedSteps((prev) => {
+      if (prev.has(activeStepIndex) || total === 0) return prev;
+      const next = new Set(prev);
+      next.add(activeStepIndex);
+      return next;
+    });
+    setTypedCount(total);
+    setQuizWrite((cur) => (cur && cur.active
+      ? { ...cur, active: false, visible: tokenizeForHandwriting(cur.text).length }
+      : cur));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Smooth, realistic lecture-speed character writing. It stops at the end of each step and waits for the arrow.
   useEffect(() => {
     if (!isActive || !isPlaying || isFinished || steps.length === 0) return;
 
@@ -700,16 +758,9 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
         setIsPlaying(false);
         return;
       }
-      if (!autoAdvance) {
-        // Student approval mode: pause cleanly and wait for "Το κατάλαβα →".
-        setIsPlaying(false);
-        return;
-      }
-      const nextTimer = window.setTimeout(() => {
-        setTypedCount(0);
-        setRevealedCount((count) => Math.min(steps.length, count + 1));
-      }, Math.round(900 / speedMultiplier));
-      return () => window.clearTimeout(nextTimer);
+      // Manual mode: the step is done. Wait for the student's arrow.
+      setIsPlaying(false);
+      return;
     }
 
     if (totalTokens === 0) {
@@ -737,7 +788,6 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     activePrepared.tokens.length,
     activeStep,
     activeStepIndex,
-    autoAdvance,
     completedSteps,
     isActive,
     isFinished,
@@ -745,6 +795,42 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     quizPhases,
     speedMultiplier,
     steps.length,
+  ]);
+
+  // Save the board progress (step, quiz state) per conversation, so a return shows the same step.
+  useEffect(() => {
+    if (!storageKey) return;
+    // Do not write to localStorage on every pen tick while a step is still writing.
+    if (isPlaying && !completedSteps.has(activeStepIndex)) return;
+    try {
+      const payload: SavedWhiteboardState = {
+        signature: initialSignature,
+        revealedCount,
+        completed: [...completedSteps],
+        typedCount,
+        quizPhases,
+        quizAnswers,
+        retryAnswers,
+        quizWrite,
+        isFinished,
+      };
+      localStorage.setItem(storageKey, JSON.stringify(payload));
+    } catch {
+      // Storage can be full or blocked. The board still works.
+    }
+  }, [
+    storageKey,
+    initialSignature,
+    activeStepIndex,
+    completedSteps,
+    typedCount,
+    isFinished,
+    isPlaying,
+    quizAnswers,
+    quizPhases,
+    quizWrite,
+    retryAnswers,
+    revealedCount,
   ]);
 
   useEffect(() => {
@@ -777,6 +863,34 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     viewportRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }, [clearQuizTimers, steps.length]);
 
+  const resetStepForReplay = useCallback((stepIdx: number) => {
+    setCompletedSteps((prev) => {
+      if (!prev.has(stepIdx)) return prev;
+      const next = new Set(prev);
+      next.delete(stepIdx);
+      return next;
+    });
+    setQuizPhases((prev) => {
+      if (!(stepIdx in prev)) return prev;
+      const next = { ...prev };
+      delete next[stepIdx];
+      return next;
+    });
+    setQuizAnswers((prev) => {
+      if (!(stepIdx in prev)) return prev;
+      const next = { ...prev };
+      delete next[stepIdx];
+      return next;
+    });
+    setRetryAnswers((prev) => {
+      if (!(stepIdx in prev)) return prev;
+      const next = { ...prev };
+      delete next[stepIdx];
+      return next;
+    });
+    setQuizWrite((prev) => (prev && prev.stepIdx === stepIdx ? null : prev));
+  }, []);
+
   const advanceToNextStep = useCallback(() => {
     if (steps.length === 0) return;
     if (revealedCount >= steps.length) {
@@ -784,20 +898,26 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
       setIsFinished(true);
       return;
     }
+    clearQuizTimers();
+    const targetIdx = revealedCount;
+    resetStepForReplay(targetIdx);
     setIsFinished(false);
     setTypedCount(0);
     setRevealedCount((count) => Math.min(steps.length, count + 1));
     setIsPlaying(true);
-  }, [revealedCount, steps.length]);
+  }, [clearQuizTimers, resetStepForReplay, revealedCount, steps.length]);
 
   const goPrevious = () => {
     if (revealedCount <= 1) return;
+    clearQuizTimers();
     const prevCount = revealedCount - 1;
-    setIsPlaying(false);
+    const prevIdx = prevCount - 1;
+    // Back replays the pen writing of the previous step.
+    resetStepForReplay(prevIdx);
     setIsFinished(false);
     setRevealedCount(prevCount);
-    setCompletedSteps((prev) => new Set(prev).add(prevCount - 1));
-    setTypedCount(preparedSteps[prevCount - 1]?.tokens.length ?? 0);
+    setTypedCount(0);
+    setIsPlaying(true);
   };
 
   const goNext = () => {
@@ -831,7 +951,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
     setSpeedMultiplier(SPEED_OPTIONS[(currentIndex + 1) % SPEED_OPTIONS.length]);
   };
 
-  // Adaptive quiz flow: fades & removes quiz after answering, advances on correct, adapts with follow-up on wrong!
+  // Adaptive quiz flow: after an answer the question disappears and the answer is written with the pen.
   const handleInitialQuizAnswer = (stepIdx: number, optionIndex: number) => {
     if (quizAnswers[stepIdx] !== undefined) return;
     const cq = steps[stepIdx]?.checkQuestion;
@@ -839,54 +959,58 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
 
     setQuizAnswers((prev) => ({ ...prev, [stepIdx]: optionIndex }));
     const isCorrect = optionIndex === cq.correctIndex;
-
-    if (isCorrect) {
-      const t1 = window.setTimeout(() => {
-        setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'exiting-correct' }));
-      }, 950);
-      const t2 = window.setTimeout(() => {
-        setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'done' }));
-        if (stepIdx < steps.length - 1 && stepIdx === revealedCount - 1) {
-          advanceToNextStep();
-        } else if (stepIdx === steps.length - 1) {
-          setIsFinished(true);
-          setIsPlaying(false);
-        }
-      }, 1400);
-      quizTimersRef.current.push(t1, t2);
-    } else {
-      const t1 = window.setTimeout(() => {
-        setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'exiting-wrong' }));
-      }, 1350);
-      const t2 = window.setTimeout(() => {
-        setQuizPhases((prev) => ({
-          ...prev,
-          [stepIdx]: cq.retryQuestion ? 'retry-quiz' : 'retry-tip',
-        }));
-        if (!cq.retryQuestion) setIsPlaying(true);
-      }, 1800);
-      quizTimersRef.current.push(t1, t2);
-    }
+    setQuizPhases((prev) => ({ ...prev, [stepIdx]: isCorrect ? 'exiting-correct' : 'exiting-wrong' }));
+    const answerText = isCorrect
+      ? `✓ ${cq.explanation || (lang === 'el' ? 'Μπράβο! Προχωράμε παρακάτω!' : 'Correct! Moving on!')}`
+      : (cq.retryExplanation || cq.explanation || (lang === 'el' ? 'Κανένα πρόβλημα, ας το δούμε αλλιώς!' : 'No worries, let us look at it another way!'));
+    const nextPhase: QuizPhase = !isCorrect && cq.retryQuestion ? 'retry-quiz' : 'done';
+    const timer = window.setTimeout(() => {
+      setQuizWrite({ stepIdx, text: answerText, visible: 0, active: true, nextPhase });
+      setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'writing-answer' }));
+    }, 700);
+    quizTimersRef.current.push(timer);
   };
 
   const handleRetryQuizAnswer = (stepIdx: number, optionIndex: number) => {
     if (retryAnswers[stepIdx] !== undefined) return;
+    const cq = steps[stepIdx]?.checkQuestion;
+    if (!cq) return;
     setRetryAnswers((prev) => ({ ...prev, [stepIdx]: optionIndex }));
-
-    const t1 = window.setTimeout(() => {
-      setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'retry-exiting' }));
-    }, 1250);
-    const t2 = window.setTimeout(() => {
-      setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'done' }));
-      if (stepIdx < steps.length - 1 && stepIdx === revealedCount - 1) {
-        advanceToNextStep();
-      } else if (stepIdx === steps.length - 1) {
-        setIsFinished(true);
-        setIsPlaying(false);
-      }
-    }, 1700);
-    quizTimersRef.current.push(t1, t2);
+    setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'retry-exiting' }));
+    const answerText = `✓ ${cq.retryQuestion?.explanation || cq.explanation || (lang === 'el' ? 'Ωραία, προχωράμε στο επόμενο βήμα!' : 'Great, moving to the next step!')}`;
+    const timer = window.setTimeout(() => {
+      setQuizWrite({ stepIdx, text: answerText, visible: 0, active: true, nextPhase: 'done' });
+      setQuizPhases((prev) => ({ ...prev, [stepIdx]: 'writing-retry' }));
+    }, 650);
+    quizTimersRef.current.push(timer);
   };
+
+  // Pen effect for the written quiz answer.
+  useEffect(() => {
+    if (!quizWrite || !quizWrite.active) return;
+    const total = tokenizeForHandwriting(quizWrite.text).length;
+    const baseMs = total > 180 ? 22 : total > 100 ? 30 : 38;
+    const intervalMs = Math.max(14, Math.round(baseMs / speedMultiplier));
+    const timer = window.setInterval(() => {
+      setQuizWrite((cur) => {
+        if (!cur || !cur.active) return cur;
+        const nextVisible = Math.min(total, cur.visible + 1);
+        return nextVisible >= total
+          ? { ...cur, visible: total, active: false }
+          : { ...cur, visible: nextVisible };
+      });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quizWrite?.stepIdx, quizWrite?.text, quizWrite?.active, speedMultiplier]);
+
+  // After the written answer is complete, move the quiz to its next phase (done or retry).
+  useEffect(() => {
+    if (!quizWrite || quizWrite.active) return;
+    const phase = quizPhases[quizWrite.stepIdx];
+    if (phase === quizWrite.nextPhase) return;
+    setQuizPhases((prev) => ({ ...prev, [quizWrite.stepIdx]: quizWrite.nextPhase }));
+  }, [quizPhases, quizWrite]);
 
   const submitInsideBoard = async (customText?: string) => {
     const request = (customText ?? boardInput).trim();
@@ -901,7 +1025,7 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
       `Θέμα πίνακα: ${boardTitle}`,
       `Τι έχει ήδη γραφτεί στον πίνακα:\n${currentSummary}`,
       `Αίτημα μαθητή ΤΩΡΑ πάνω στον πίνακα: ${request}`,
-      'Δημιούργησε 1 έως 2 ΝΕΑ βήματα διάλεξης που απαντούν ακριβώς σε αυτό το αίτημα (π.χ. πιο απλή εξήγηση, νέο παράδειγμα, σχέδιο molecule/reaction/diagram ή checkQuestion κουίζ). Μην επαναλαμβάνεις όσα έχουν ήδη γραφτεί. Επέστρεψε ΜΟΝΟ έγκυρο JSON {"title":"...","steps":[{"label":"Συγκεκριμένος τίτλος","board":"...","note":"...","visual":{"type":"none"}}]} χωρίς ** ή markdown fences.',
+      'Δημιούργησε ΝΕΑ βήματα διάλεξης που απαντούν ακριβώς σε αυτό το αίτημα (π.χ. πιο απλή εξήγηση, νέο παράδειγμα, σχέδιο molecule/reaction/diagram ή checkQuestion κουίζ): 1 έως 2 βήματα για θεωρία, ή έως 4 βήματα όταν ζητείται άσκηση (1 βήμα εκφώνηση + 1 βήμα για κάθε υποερώτημα με τη λύση του). Μην επαναλαμβάνεις όσα έχουν ήδη γραφτεί. Επέστρεψε ΜΟΝΟ έγκυρο JSON {"title":"...","steps":[{"label":"Συγκεκριμένος τίτλος","board":"...","note":"...","visual":{"type":"none"}}]} χωρίς ** ή markdown fences.',
     ].join('\n\n');
 
     try {
@@ -1067,6 +1191,9 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                 const phase: QuizPhase = quizPhases[index] || 'initial';
                 const initialAnswer = quizAnswers[index];
                 const retryAnswer = retryAnswers[index];
+                const stepQuizWrite = quizWrite && quizWrite.stepIdx === index ? quizWrite : null;
+                const showWrittenAnswer = Boolean(stepQuizWrite && (phase === 'writing-answer' || phase === 'writing-retry' || phase === 'done' || phase === 'retry-quiz'));
+                const writtenTokens = stepQuizWrite ? tokenizeForHandwriting(stepQuizWrite.text) : [];
 
                 return (
                   <article
@@ -1163,9 +1290,23 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                         </div>
                       )}
 
-                      {/* Adaptive disappearing mini-quiz */}
-                      {showExtras && hasQuiz && cq && phase !== 'done' && (
-                        <div className="mt-4">
+                      {/* Adaptive disappearing mini-quiz: the question fades away and the answer is written with the pen */}
+                      {showExtras && hasQuiz && cq && (
+                        <div className="mt-4 space-y-2.5">
+                          {showWrittenAnswer && stepQuizWrite && (
+                            <div className="rounded-xl border border-emerald-400/30 bg-emerald-950/20 px-3.5 py-2.5">
+                              <div className="font-handwriting whitespace-pre-wrap text-sm leading-6 text-emerald-50">
+                                {stepQuizWrite.active ? (
+                                  <p className="whitespace-pre-wrap">
+                                    <span>{writtenTokens.slice(0, stepQuizWrite.visible).join('')}</span>
+                                    <ProfessorPencilCursor />
+                                  </p>
+                                ) : (
+                                  <MarkdownContent>{stepQuizWrite.text}</MarkdownContent>
+                                )}
+                              </div>
+                            </div>
+                          )}
                           {(phase === 'initial' || phase === 'exiting-correct' || phase === 'exiting-wrong') && (
                             <div
                               className={`rounded-xl border border-amber-400/35 bg-amber-950/20 p-3.5 ${phase === 'exiting-correct' || phase === 'exiting-wrong' ? 'animate-quiz-exit pointer-events-none' : ''}`}
@@ -1202,15 +1343,6 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                                   );
                                 })}
                               </div>
-                              {initialAnswer !== undefined && (
-                                <div className={`mt-2.5 text-xs font-semibold leading-5 ${initialAnswer === cq.correctIndex ? 'text-emerald-200' : 'text-amber-200'}`}>
-                                  <MarkdownContent>
-                                    {initialAnswer === cq.correctIndex
-                                      ? `✓ ${cq.explanation || (lang === 'el' ? 'Μπράβο! Προχωράμε παρακάτω!' : 'Correct! Moving on!')}`
-                                      : (cq.explanation || (lang === 'el' ? 'Κανένα πρόβλημα, ας το δούμε αλλιώς!' : 'No worries, let us look at it another way!'))}
-                                  </MarkdownContent>
-                                </div>
-                              )}
                             </div>
                           )}
 
@@ -1218,12 +1350,6 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                             <div
                               className={`space-y-2.5 rounded-xl border border-sky-400/35 bg-sky-950/25 p-3.5 animate-[whiteboard-node-in_360ms_ease-out_both] ${phase === 'retry-exiting' ? 'animate-quiz-exit pointer-events-none' : ''}`}
                             >
-                              {cq.retryExplanation && (
-                                <div className="font-handwriting flex items-start gap-2 rounded-lg bg-black/25 px-3 py-2 text-xs leading-5 text-sky-100">
-                                  <Lightbulb className="mt-0.5 size-3.5 shrink-0 text-amber-300" />
-                                  <div className="min-w-0"><MarkdownContent>{cq.retryExplanation}</MarkdownContent></div>
-                                </div>
-                              )}
                               <div className="font-handwriting text-sm font-bold text-sky-100">
                                 <span className="mr-1.5" aria-hidden="true">🤔</span>
                                 <span><MarkdownContent>{cq.retryQuestion.question}</MarkdownContent></span>
@@ -1256,11 +1382,6 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                                   );
                                 })}
                               </div>
-                              {retryAnswer !== undefined && (
-                                <div className={`text-xs font-semibold leading-5 ${retryAnswer === cq.retryQuestion.correctIndex ? 'text-emerald-200' : 'text-amber-200'}`}>
-                                  <MarkdownContent>{cq.retryQuestion.explanation || (lang === 'el' ? 'Ωραία, προχωράμε στο επόμενο βήμα!' : 'Great, moving to the next step!')}</MarkdownContent>
-                                </div>
-                              )}
                             </div>
                           )}
 
@@ -1298,16 +1419,16 @@ export const InteractiveWhiteboard: React.FC<InteractiveWhiteboardProps> = ({
                   { icon: '✏️', label: 'Παράδειγμα', prompt: 'Δώσε μου ένα συγκεκριμένο, λυμένο παράδειγμα πάνω σε αυτό.' },
                   { icon: '🎨', label: 'Σχέδιο', prompt: 'Φτιάξε μου ένα οπτικό διάγραμμα ή χημική δομή (molecule/reaction/diagram) που να το δείχνει καθαρά.' },
                   { icon: '🎯', label: 'Κουίζ', prompt: 'Κάνε μου ένα σύντομο διαδραστικό checkQuestion κουίζ με retryQuestion για να δω αν το κατάλαβα.' },
-                  { icon: '🟢', label: 'Πιο εύκολη άσκηση', prompt: 'Δώσε μου μια πιο εύκολη άσκηση πάνω σε αυτό το θέμα, με απλούστερα νούμερα, αναλυτικά βήματα και καθαρή λύση.', className: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-100 hover:border-emerald-300 hover:bg-emerald-500/25' },
-                  { icon: '🔴', label: 'Πιο δύσκολη άσκηση', prompt: 'Δώσε μου μια πιο δύσκολη άσκηση πάνω σε αυτό το θέμα, με περισσότερα βήματα και ένα δύσκολο σημείο, αναλυτικά λυμένη.', className: 'border-rose-400/50 bg-rose-500/15 text-rose-100 hover:border-rose-300 hover:bg-rose-500/25' },
+                  { icon: '🟢', label: 'Πιο εύκολη άσκηση', prompt: 'Δώσε μου μια πιο εύκολη άσκηση πάνω σε αυτό το θέμα, τύπου Τράπεζας Θεμάτων Πανελλαδικών: σύντομη εκφώνηση με δεδομένα και 3 υποερωτήματα (α), (β), (γ) με απλούστερα νούμερα. Ένα βήμα για την εκφώνηση και ένα βήμα λύσης για κάθε υποερώτημα.', className: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-100 hover:border-emerald-300 hover:bg-emerald-500/25' },
+                  { icon: '🔴', label: 'Πιο δύσκολη άσκηση', prompt: 'Δώσε μου μια πιο δύσκολη άσκηση πάνω σε αυτό το θέμα, τύπου Τράπεζας Θεμάτων Πανελλαδικών: σύντομη εκφώνηση με δεδομένα και 4 υποερωτήματα (α), (β), (γ), (δ) αυξανόμενης δυσκολίας, με ένα δύσκολο σημείο. Ένα βήμα για την εκφώνηση και ένα βήμα λύσης για κάθε υποερώτημα.', className: 'border-rose-400/50 bg-rose-500/15 text-rose-100 hover:border-rose-300 hover:bg-rose-500/25' },
                 ]
               : [
                   { icon: '💡', label: 'Simpler', prompt: 'Explain the last step much more simply with an everyday analogy.' },
                   { icon: '✏️', label: 'Example', prompt: 'Give me one concrete worked example on this.' },
                   { icon: '🎨', label: 'Visual', prompt: 'Draw a visual diagram or chemical structure (molecule/reaction/diagram) showing this clearly.' },
                   { icon: '🎯', label: 'Quiz', prompt: 'Ask me a short interactive checkQuestion quiz with retryQuestion to check understanding.' },
-                  { icon: '🟢', label: 'Easier exercise', prompt: 'Give me an easier exercise on this topic, with simpler numbers, clear steps and a full solution.', className: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-100 hover:border-emerald-300 hover:bg-emerald-500/25' },
-                  { icon: '🔴', label: 'Harder exercise', prompt: 'Give me a harder exercise on this topic, with more steps and a tricky part, fully solved.', className: 'border-rose-400/50 bg-rose-500/15 text-rose-100 hover:border-rose-300 hover:bg-rose-500/25' },
+                  { icon: '🟢', label: 'Easier exercise', prompt: 'Give me an easier exercise on this topic, in the style of the Greek Panhellenic topic bank: a short statement with data and 3 sub-questions (a), (b), (c) with simpler numbers. One step for the statement and one solution step per sub-question.', className: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-100 hover:border-emerald-300 hover:bg-emerald-500/25' },
+                  { icon: '🔴', label: 'Harder exercise', prompt: 'Give me a harder exercise on this topic, in the style of the Greek Panhellenic topic bank: a short statement with data and 4 sub-questions (a), (b), (c), (d) of increasing difficulty. One step for the statement and one solution step per sub-question.', className: 'border-rose-400/50 bg-rose-500/15 text-rose-100 hover:border-rose-300 hover:bg-rose-500/25' },
                 ]
             ).map((chip) => (
               <button

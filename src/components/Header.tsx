@@ -87,6 +87,7 @@ export const Header: React.FC<HeaderProps> = ({
     ? [...new Set([
         ...(providerStatus.openrouter.models?.vision || []),
         ...(providerStatus.openrouter.models?.reasoning || []),
+        ...(providerStatus.openrouter.models?.quiz || []),
         ...(providerStatus.openrouter.models?.fast || []),
       ])]
     : [];

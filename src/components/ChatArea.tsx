@@ -347,6 +347,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         content: (
           <InteractiveWhiteboard
             key={msg.id}
+            persistKey={`${tabId}:${msg.id}`}
             board={interactiveWhiteboard}
             currentTheme={currentTheme}
             lang={lang}
@@ -416,6 +417,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         content: (
           <InteractiveWhiteboard
             key={msg.id}
+            persistKey={`${tabId}:${msg.id}`}
             board={interactiveWhiteboard}
             currentTheme={currentTheme}
             lang={lang}
@@ -549,11 +551,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [chemistryWorkspaceOpen]);
 
   useEffect(() => {
-    if (studyMode === 'whiteboard') navigateToStudyItem(latestStudyId || 'whiteboard-welcome');
+    if (studyMode !== 'whiteboard') return;
+    setSelectedStudyId((current) => (current && studyItems.some((item) => item.id === current) ? current : (latestStudyId || 'whiteboard-welcome')));
+    setStudyPanelVisible(true);
   }, [studyMode, latestStudyId]);
 
   useEffect(() => {
-    if (latestStudyId) navigateToStudyItem(latestStudyId);
+    if (!latestStudyId) return;
+    setSelectedStudyId((current) => (current && studyItems.some((item) => item.id === current) ? current : latestStudyId));
+    setStudyPanelVisible(true);
   }, [latestStudyId]);
 
   useEffect(() => {
