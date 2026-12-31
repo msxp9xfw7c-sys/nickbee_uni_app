@@ -886,9 +886,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   </span>
                   <span>&bull;</span>
                   <span>{msg.timestamp}</span>
-                  {!isUser && (msg.apiKeyFingerprint || msg.modelUsed) && (
-                    <span className="text-[10px] text-emerald-400/70" title={msg.apiKeyFingerprint ? 'Gemini API key fingerprint' : 'AI model'}>
-                      &bull; {msg.modelUsed || selectedModel}{msg.apiKeyFingerprint && <> &bull; API {msg.apiKeyFingerprint}</>}
+                  {!isUser && (msg.apiKeyFingerprint || msg.modelUsed || msg.provider) && (
+                    <span className="text-[10px] text-emerald-400/70" title={msg.apiKeyFingerprint ? 'Provider, model and key fingerprint' : 'Provider and AI model'}>
+                      {msg.provider && <>&bull; {msg.provider} </>}
+                      &bull; {msg.modelUsed || selectedModel}{msg.taskType && <> &bull; {msg.taskType}</>}{msg.apiKeyFingerprint && <> &bull; API {msg.apiKeyFingerprint}</>}
                     </span>
                   )}
                 </div>

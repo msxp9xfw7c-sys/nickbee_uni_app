@@ -54,6 +54,43 @@ export const Header: React.FC<HeaderProps> = ({
     ? AVAILABLE_MODELS.filter((model) => installedModels.includes(model.id))
     : AVAILABLE_MODELS.filter((model) => model.id === 'gemini-3.5-flash-lite');
   const visibleLocalModels = AVAILABLE_MODELS.filter((model) => model.id.startsWith('ollama:'));
+  const providerStatus = status?.providers;
+  const routingRows = providerStatus
+    ? [
+        {
+          key: 'openrouter',
+          label: 'OpenRouter',
+          ready: Boolean(providerStatus.openrouter?.configured),
+          hintEl: 'πρώτη επιλογή · vision / reasoning / fast',
+          hintEn: 'first choice · vision / reasoning / fast',
+        },
+        {
+          key: 'nvidia',
+          label: 'NVIDIA Build',
+          ready: Boolean(providerStatus.nvidia?.configured),
+          hintEl: 'δεύτερη επιλογή · κείμενο μόνο',
+          hintEn: 'second choice · text only',
+        },
+        {
+          key: 'gemini',
+          label: 'Google Gemini',
+          ready: Boolean(providerStatus.gemini?.configured),
+          hintEl: 'κλειδιά Gemini',
+          hintEn: 'Gemini keys',
+        },
+        {
+          key: 'secondary',
+          label: lang === 'el' ? 'Δεύτερο κλειδί' : 'Second key',
+          ready: Boolean(providerStatus.secondaryFallback?.configured),
+          hintEl: providerStatus.secondaryFallback?.configured
+            ? `τελευταία επιλογή · ${providerStatus.secondaryFallback.masked || ''} ${providerStatus.secondaryFallback.model || ''}`.trim()
+            : 'τελευταία επιλογή · κείμενο',
+          hintEn: providerStatus.secondaryFallback?.configured
+            ? `last choice · ${providerStatus.secondaryFallback.masked || ''} ${providerStatus.secondaryFallback.model || ''}`.trim()
+            : 'last choice · text',
+        },
+      ]
+    : [];
 
   return (
     <header
@@ -122,7 +159,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {modelDropdownOpen && (
               <div
-                className={`absolute left-0 sm:right-0 sm:left-auto mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl shadow-2xl border ${currentTheme.classes.borderPrimary} ${currentTheme.classes.bgPanel} p-2 z-50 animate-fade-in font-mono`}
+                className={`absolute left-0 sm:right-0 sm:left-auto mt-2 w-72 max-w-[calc(100vw-1.5rem)] max-h-[75vh] overflow-y-auto rounded-xl shadow-2xl border ${currentTheme.classes.borderPrimary} ${currentTheme.classes.bgPanel} p-2 z-50 animate-fade-in font-mono`}
               >
                 {[
                   { label: lang === 'el' ? 'Μοντέλο Google Gemini' : 'Google Gemini Model', models: visibleGoogleModels, provider: 'Google' },
@@ -169,6 +206,35 @@ export const Header: React.FC<HeaderProps> = ({
                     </div>
                   </section>
                 ))}
+                {routingRows.length > 0 && (
+                  <section>
+                    <div className="text-[10px] font-bold text-slate-400 px-2 py-1 uppercase tracking-wider border-b border-white/10 mb-1 flex items-center justify-between">
+                      <span>{lang === 'el' ? 'Αυτόματη σειρά απάντησης' : 'Automatic answer order'}</span>
+                      <span className="text-amber-400">auto</span>
+                    </div>
+                    <div className="space-y-0.5">
+                      {routingRows.map((row) => (
+                        <div key={row.key} className="flex items-start justify-between gap-2 px-2 py-1 text-[10px]">
+                          <div>
+                            <div className="font-bold text-slate-200">{row.label}</div>
+                            <div className="opacity-60 text-slate-400 leading-tight">
+                              {lang === 'el' ? row.hintEl : row.hintEn}
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 mt-0.5 rounded border px-1 text-[9px] font-bold ${
+                              row.ready
+                                ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                                : 'border-slate-500/30 bg-slate-500/10 text-slate-400'
+                            }`}
+                          >
+                            {row.ready ? (lang === 'el' ? 'έτοιμο' : 'ready') : (lang === 'el' ? 'χωρίς κλειδί' : 'no key')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
               </div>
             )}
           </div>
