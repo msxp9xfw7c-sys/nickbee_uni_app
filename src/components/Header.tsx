@@ -312,6 +312,17 @@ export const Header: React.FC<HeaderProps> = ({
                       : 'No provider keys are ready. Automatic choice uses any provider that has a key in .env.'}
                   </div>
                 )}
+                {status?.env && (
+                  <div className="px-2 pb-2 mb-2 text-[10px] text-slate-400 leading-tight border-b border-white/10">
+                    {status.env.loadedFiles && status.env.loadedFiles.length > 0
+                      ? (lang === 'el'
+                          ? `Αρχείο ρυθμίσεων: ${status.env.loadedFiles[0]}`
+                          : `Settings file: ${status.env.loadedFiles[0]}`)
+                      : (lang === 'el'
+                          ? 'Δεν βρέθηκε αρχείο .env στον φάκελο της εφαρμογής. Βάλε το .env δίπλα στο package.json και κάνε επανεκκίνηση.'
+                          : 'No .env file was found in the app folder. Put .env next to package.json and restart.')}
+                  </div>
+                )}
                 {routingRows.length > 0 && (
                   <section>
                     <div className="text-[10px] font-bold text-slate-400 px-2 py-1 uppercase tracking-wider border-b border-white/10 mb-1 flex items-center justify-between">

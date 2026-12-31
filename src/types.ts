@@ -76,6 +76,11 @@ export interface SystemStatus {
     keyCount?: number;
   };
   apiKeys?: Array<{ index: number; fingerprint: string; label: string; accountId?: string; provider: string; model: string; modelId?: string; masked?: string; lastUsedAt: string | null; rpmUsed: number; rpmLimit: number; rpdUsed: number; rpdLimit: number; status: 'available' | 'rate-limited' | 'exhausted'; reason: string | null; rateLimitedUntil?: string | null; active?: boolean }>;
+  env?: {
+    loadedFiles?: string[];
+    foundConfigFiles?: string[];
+    keys?: Record<string, boolean>;
+  };
   providers?: {
     gemini?: { configured: boolean };
     openrouter?: { configured: boolean; models?: Record<string, string[]> };

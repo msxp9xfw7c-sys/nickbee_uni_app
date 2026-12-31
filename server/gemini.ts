@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH } from './fernet';
+import { getEnv } from './env';
 
 export interface MultimodalAttachment {
   name: string;
@@ -115,7 +116,7 @@ function normalizeRecord(item: unknown, index: number): GeminiKeyRecord | null {
 }
 
 function configuredKeys(): string[] {
-  return [process.env.GEMINI_API_KEY || '', ...(process.env.GEMINI_API_KEYS || '').split(',')]
+  return [getEnv('GEMINI_API_KEY'), ...getEnv('GEMINI_API_KEYS').split(',')]
     .map((key) => key.trim())
     .filter(Boolean);
 }
@@ -123,7 +124,7 @@ function configuredKeys(): string[] {
 function environmentKeyRecords(): GeminiKeyRecord[] {
   const records: GeminiKeyRecord[] = [];
   STUDY_MODES.forEach((studyMode) => {
-    const key = process.env[`GEMINI_KEY_${MODE_KEY_NUMBERS[studyMode]}`]?.trim();
+    const key = getEnv(`GEMINI_KEY_${MODE_KEY_NUMBERS[studyMode]}`);
     if (key) records.push({
       key,
       label: `Study mode ${MODE_KEY_NUMBERS[studyMode]}`,
@@ -137,7 +138,7 @@ function environmentKeyRecords(): GeminiKeyRecord[] {
     });
   });
   [7, 8].forEach((number) => {
-    const key = process.env[`GEMINI_KEY_${number}`]?.trim();
+    const key = getEnv(`GEMINI_KEY_${number}`);
     if (key) records.push({
       key,
       label: `Fallback ${number - 6}`,

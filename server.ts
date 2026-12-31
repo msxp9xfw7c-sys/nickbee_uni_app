@@ -1,4 +1,5 @@
-import 'dotenv/config';
+import './server/env-bootstrap';
+import { getEnvDiagnostics } from './server/env';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -477,6 +478,7 @@ app.get('/api/status', async (req, res) => {
       usage: getProviderUsage(),
       google,
       providers: getProviderStatus(),
+      env: getEnvDiagnostics(),
       apiKeys: getGeminiKeyInfo().map(({ masked: _masked, ...safeKey }) => safeKey),
       model: google.model,
     });
@@ -497,6 +499,7 @@ app.get('/api/status', async (req, res) => {
       usage: getProviderUsage(),
       google: getGeminiConfig(),
       providers: getProviderStatus(),
+      env: getEnvDiagnostics(),
       apiKeys: getGeminiKeyInfo().map(({ masked: _masked, ...safeKey }) => safeKey),
       model: getGeminiConfig().model,
     });

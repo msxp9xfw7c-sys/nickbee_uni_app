@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { getEnv } from './env';
 import { buildChatSystemInstruction, executeChatTurn, getGeminiConfig, type ChatMessage, type StudyMode } from './gemini';
 import { extractQuizJsonText, extractWhiteboardJsonText } from './ollama';
 
@@ -28,7 +29,7 @@ interface ProviderConfig {
 }
 
 function readEnv(name: string, fallback = ''): string {
-  const value = (process.env[name] || '').trim();
+  const value = getEnv(name);
   return value || fallback;
 }
 
