@@ -38,6 +38,14 @@ const VALID_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemin
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+/** 'auto' and unknown model names must never reach the API as a model id. */
+function normalizeGeminiModel(model?: string): string {
+  const candidate = model?.trim() || '';
+  if (!candidate) return DEFAULT_GEMINI_MODEL;
+  if (VALID_GEMINI_MODELS.includes(candidate as typeof VALID_GEMINI_MODELS[number])) return candidate;
+  return DEFAULT_GEMINI_MODEL;
+}
 const GEMINI_KEYS_FILE = path.join(VAULT_DIR_PATH, 'gemini-keys.enc');
 
 function waitForRetry(attempt: number): Promise<void> {
@@ -491,7 +499,7 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
   const containsImage = messages.some((message) => collectAttachments(message).length > 0);
   const keyMode: StudyMode = containsImage ? 'vision' : safeMode;
   const fullSystemInstruction = buildChatSystemInstruction({ messages, systemInstruction, mode: safeMode });
-  const selectedModel = model || DEFAULT_GEMINI_MODEL;
+  const selectedModel = normalizeGeminiModel(model);
   const records = getGeminiKeyRecords();
   const keys = records.map((record) => record.key);
   const boundApiIndex = typeof apiKeyId === 'string' && apiKeyId
@@ -537,7 +545,7 @@ export async function executeChatTurn({ messages, systemInstruction, model = DEF
     for (const keyIndex of requestOrder) {
       const apiKey = records[keyIndex].key;
       const record = records[keyIndex];
-      const primaryModel = modelOverride || selectedModel || record.model || DEFAULT_GEMINI_MODEL;
+      const primaryModel = normalizeGeminiModel(modelOverride || selectedModel || record.model);
       const requestModel = modelPass === 1 && record.provider === 'Google Gemini'
         ? FALLBACK_GEMINI_MODEL
         : primaryModel;

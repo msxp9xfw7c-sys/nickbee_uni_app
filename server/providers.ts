@@ -98,10 +98,17 @@ export function getOpenRouterConfig(): { apiKey: string; baseUrl: string; models
   };
 }
 
+// 'auto' is an app-level choice, not a model id. Never send it to a provider.
+function resolveModelName(value: string, fallback: string): string {
+  const model = value.trim();
+  if (!model || /^(auto|automatic|default)$/i.test(model)) return fallback;
+  return model;
+}
+
 export function getSecondaryFallbackConfig(): { apiKey: string; model: string } {
   return {
     apiKey: readEnv('SECONDARY_FALLBACK_KEY') || getProviderKey('secondary'),
-    model: readEnv('SECONDARY_FALLBACK_MODEL', readEnv('GEMINI_MODEL', 'gemini-3.5-flash-lite')),
+    model: resolveModelName(readEnv('SECONDARY_FALLBACK_MODEL', readEnv('GEMINI_MODEL')), 'gemini-3.5-flash-lite'),
   };
 }
 
@@ -818,7 +825,9 @@ export async function executeRemoteChatTurn({
   const nvidia = getNvidiaConfig();
   if (resolvedTask !== 'vision') {
     const heavyTask = resolvedTask === 'reasoning';
-    const nvidiaModel = heavyTask ? nvidia.reasoningModel : nvidia.fastModel;
+    const nvidiaModel = heavyTask
+      ? resolveModelName(nvidia.reasoningModel, 'nvidia/nemotron-3-ultra-550b-a55b')
+      : resolveModelName(nvidia.fastModel, 'nvidia/nemotron-3.5-lightning-30b-a3b');
     const nvidiaKey = heavyTask ? nvidia.apiKey : nvidia.fastApiKey;
     if (nvidiaKey) {
       attempted += 1;
