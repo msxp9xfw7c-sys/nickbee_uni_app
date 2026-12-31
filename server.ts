@@ -13,6 +13,7 @@ import { FernetCipher, KEY_FILE_PATH, VAULT_DIR_PATH, ensureKeyAndVault } from '
 import { addGeminiKey, executeChatTurn, getGeminiConfig, getGeminiKeyInfo, removeGeminiKey, renameGeminiKey, revealGeminiKey, selectGeminiApi, updateGeminiKeyModel, type StudyMode } from './server/gemini';
 import { executeOllamaTurn } from './server/ollama';
 import { checkSecondaryFallback, executeManualChatTurn, executeRemoteChatTurn, getProviderStatus, parseManualModel, type TaskType } from './server/providers';
+import { clearProviderKeyInfo, getProviderKeyInfo, setProviderKeyInfo } from './server/provider-keys';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -503,6 +504,26 @@ app.get('/api/status', async (req, res) => {
       apiKeys: getGeminiKeyInfo().map(({ masked: _masked, ...safeKey }) => safeKey),
       model: getGeminiConfig().model,
     });
+  }
+});
+
+app.get('/api/providers/keys', requireLocalOrAdmin, (req, res) => {
+  res.json({ keys: getProviderKeyInfo() });
+});
+
+app.post('/api/providers/keys', requireLocalOrAdmin, (req, res) => {
+  try {
+    res.json({ success: true, keys: setProviderKeyInfo(req.body?.name, req.body?.key) });
+  } catch (error: any) {
+    res.status(400).json({ error: cleanErrorMessage(error, 'Αποτυχία αποθήκευσης κλειδιού provider.') });
+  }
+});
+
+app.delete('/api/providers/keys/:name', requireLocalOrAdmin, (req, res) => {
+  try {
+    res.json({ success: true, keys: clearProviderKeyInfo(req.params.name) });
+  } catch (error: any) {
+    res.status(400).json({ error: cleanErrorMessage(error, 'Αποτυχία διαγραφής κλειδιού provider.') });
   }
 });
 

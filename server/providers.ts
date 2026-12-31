@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { getEnv } from './env';
+import { getProviderKey } from './provider-keys';
 import { buildChatSystemInstruction, executeChatTurn, getGeminiConfig, type ChatMessage, type StudyMode } from './gemini';
 import { extractQuizJsonText, extractWhiteboardJsonText } from './ollama';
 
@@ -57,11 +58,11 @@ function keyFingerprint(key: string): string {
 }
 
 export function getNvidiaConfig(): { apiKey: string; fastApiKey: string; baseUrl: string; reasoningModel: string; fastModel: string } {
-  const apiKey = readEnv('NVIDIA_API_KEY');
+  const apiKey = readEnv('NVIDIA_API_KEY') || getProviderKey('nvidia');
   return {
     apiKey,
     // Fast calls use their own key when it exists. Otherwise they reuse the main NVIDIA key.
-    fastApiKey: readEnv('NVIDIA_FAST_API_KEY', apiKey),
+    fastApiKey: readEnv('NVIDIA_FAST_API_KEY') || getProviderKey('nvidiaFast') || apiKey,
     baseUrl: readEnv('NVIDIA_BASE_URL', 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, ''),
     reasoningModel: readEnv('NVIDIA_REASONING_MODEL', 'nvidia/nemotron-3-ultra-550b-a55b'),
     fastModel: readEnv('NVIDIA_FAST_MODEL', 'nvidia/nemotron-3.5-lightning-30b-a3b'),
@@ -70,7 +71,7 @@ export function getNvidiaConfig(): { apiKey: string; fastApiKey: string; baseUrl
 
 export function getOpenRouterConfig(): { apiKey: string; baseUrl: string; models: Record<TaskType, string[]> } {
   return {
-    apiKey: readEnv('OPENROUTER_API_KEY'),
+    apiKey: readEnv('OPENROUTER_API_KEY') || getProviderKey('openrouter'),
     baseUrl: readEnv('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1').replace(/\/+$/, ''),
     models: {
       vision: readList('OPENROUTER_VISION_MODELS', [
@@ -94,7 +95,7 @@ export function getOpenRouterConfig(): { apiKey: string; baseUrl: string; models
 
 export function getSecondaryFallbackConfig(): { apiKey: string; model: string } {
   return {
-    apiKey: readEnv('SECONDARY_FALLBACK_KEY'),
+    apiKey: readEnv('SECONDARY_FALLBACK_KEY') || getProviderKey('secondary'),
     model: readEnv('SECONDARY_FALLBACK_MODEL', readEnv('GEMINI_MODEL', 'gemini-3.5-flash-lite')),
   };
 }

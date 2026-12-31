@@ -49,6 +49,9 @@ export const VaultModal: React.FC<VaultModalProps> = ({
   const [keyInput, setKeyInput] = useState('');
   const [keyStatusMsg, setKeyStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [googleKeys, setGoogleKeys] = useState<Array<{ index: number; fingerprint: string; label: string; accountId?: string; provider: string; model: string; modelId?: string; masked: string; lastUsedAt: string | null; rpmUsed: number; rpmLimit: number; rpdUsed: number; rpdLimit: number; status: 'available' | 'rate-limited' | 'exhausted'; reason: string | null; rateLimitedUntil?: string | null; active?: boolean }>>([]);
+  type ProviderKeyInfo = { name: string; envVar: string; configured: boolean; source: 'env' | 'vault' | 'none'; masked: string; fingerprint: string };
+  const [providerKeys, setProviderKeys] = useState<ProviderKeyInfo[]>([]);
+  const [providerInputs, setProviderInputs] = useState<Record<string, string>>({});
   const [now, setNow] = useState(() => Date.now());
   const [revealedGoogleKeys, setRevealedGoogleKeys] = useState<Record<number, string>>({});
   const [googleKeyInput, setGoogleKeyInput] = useState('');
@@ -84,6 +87,15 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       if (res.ok) {
         const data = await res.json();
         if (data?.keys) setGoogleKeys(data.keys);
+      }
+    } catch {
+      // Ignore transient refresh errors while modal is open.
+    }
+    try {
+      const res = await fetch('/api/providers/keys');
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.keys) setProviderKeys(data.keys);
       }
     } catch {
       // Ignore transient refresh errors while modal is open.
@@ -275,6 +287,45 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       setGoogleKeyInput('');
       setApiLabelInput('');
       setKeyStatusMsg({ type: 'success', text: lang === 'el' ? 'Το Google API key αποθηκεύτηκε κρυπτογραφημένα.' : 'Google API key saved encrypted.' });
+      onDataChanged?.();
+    } catch (err: any) {
+      setKeyStatusMsg({ type: 'error', text: err.message });
+    }
+  };
+
+  const providerKeyLabels: Record<string, string> = {
+    openrouter: 'OpenRouter',
+    nvidia: 'NVIDIA Build',
+    nvidiaFast: 'NVIDIA Fast (προαιρετικό)',
+    secondary: 'Δεύτερο κλειδί (τελευταίο fallback)',
+  };
+
+  const handleSaveProviderKey = async (name: string) => {
+    const key = (providerInputs[name] || '').trim();
+    if (!key) return;
+    try {
+      const res = await fetch('/api/providers/keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, key }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Αποτυχία αποθήκευσης κλειδιού.');
+      setProviderKeys(data.keys || []);
+      setProviderInputs((previous) => ({ ...previous, [name]: '' }));
+      setKeyStatusMsg({ type: 'success', text: lang === 'el' ? 'Το κλειδί αποθηκεύτηκε κρυπτογραφημένα.' : 'Key saved encrypted.' });
+      onDataChanged?.();
+    } catch (err: any) {
+      setKeyStatusMsg({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleClearProviderKey = async (name: string) => {
+    try {
+      const res = await fetch(`/api/providers/keys/${name}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Αποτυχία διαγραφής κλειδιού.');
+      setProviderKeys(data.keys || []);
       onDataChanged?.();
     } catch (err: any) {
       setKeyStatusMsg({ type: 'error', text: err.message });
@@ -779,6 +830,50 @@ export const VaultModal: React.FC<VaultModalProps> = ({
                       <span>{keyStatusMsg.text}</span>
                     </div>
                   )}
+
+                  <div className="pt-4 mt-4 border-t border-amber-500/20">
+                    <h3 className="text-xs font-bold text-amber-300 font-mono mb-1">{lang === 'el' ? 'Κλειδιά provider (.env ή εδώ)' : 'Provider keys (.env or here)'}</h3>
+                    <p className="text-[11px] text-amber-400/60 mb-3">{lang === 'el' ? 'Αν το .env δεν βρεθεί ή δεν έχει κλειδί, βάλ\' το εδώ. Αποθηκεύεται κρυπτογραφημένο στο vault.' : 'If .env is missing or has no key, add it here. It is stored encrypted in the vault.'}</p>
+                    <div className="space-y-2 mb-4">
+                      {providerKeys.map((item) => (
+                        <div key={item.name} className="px-2.5 py-2 rounded-lg bg-slate-950 border border-amber-500/20 text-xs space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-amber-200">{providerKeyLabels[item.name] || item.name}</span>
+                            <span className={`text-[10px] rounded border px-1 font-bold ${item.configured ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300' : 'border-slate-500/30 bg-slate-500/10 text-slate-400'}`}>
+                              {item.source === 'env' ? 'από .env' : item.source === 'vault' ? 'αποθηκευμένο εδώ' : 'χωρίς κλειδί'}
+                            </span>
+                          </div>
+                          {item.configured && (
+                            <div className="text-[10px] text-amber-400/60 font-mono">{item.masked} &bull; {item.envVar}</div>
+                          )}
+                          <div className="flex gap-2">
+                            <input
+                              type="password"
+                              value={providerInputs[item.name] || ''}
+                              onChange={(e) => setProviderInputs((previous) => ({ ...previous, [item.name]: e.target.value }))}
+                              placeholder={item.envVar}
+                              className="flex-1 p-1.5 text-xs font-mono rounded border border-amber-500/30 bg-slate-900 text-amber-100 placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                            />
+                            <button
+                              onClick={() => handleSaveProviderKey(item.name)}
+                              disabled={!(providerInputs[item.name] || '').trim()}
+                              className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer"
+                            >
+                              {lang === 'el' ? 'Αποθήκευση' : 'Save'}
+                            </button>
+                            {item.source === 'vault' && (
+                              <button
+                                onClick={() => handleClearProviderKey(item.name)}
+                                className="px-2 py-1 rounded border border-rose-500/40 text-rose-300 hover:bg-rose-950/40 text-xs cursor-pointer"
+                              >
+                                {lang === 'el' ? 'Διαγραφή' : 'Remove'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
 
                   <div className="pt-4 mt-4 border-t border-amber-500/20">
                     <h3 className="text-xs font-bold text-amber-300 font-mono mb-1">{lang === 'el' ? 'API providers' : 'API providers'}</h3>
